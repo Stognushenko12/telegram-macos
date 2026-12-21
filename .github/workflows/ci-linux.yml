@@ -13,7 +13,7 @@ concurrency:
 jobs:
   compile:
     runs-on: ubuntu-latest
-    container: swift:6.2
+    container: swift:6.3.3
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -33,6 +33,8 @@ jobs:
           cd repo/packages/LoomTelegram
           rm Sources/LoomTelegram/LoomColorHex.swift Sources/LoomTelegram/LoomColorComponents.swift Sources/LoomTelegram/LoomSkinThemeKeys.swift
           echo 'package.targets = package.targets.filter { !$0.isTest }' >> Package.swift
+          sed -i 's/\.map { (first + 1 + Double(\$0)) \* step }/.map { (index: Int) -> Double in (first + 1 + Double(index)) * step }/' ../Loom/Sources/LoomCore/Motion.swift
+          grep -n 'index: Int) -> Double in (first' ../Loom/Sources/LoomCore/Motion.swift
       - name: Compile documents
         run: |
           cd repo
