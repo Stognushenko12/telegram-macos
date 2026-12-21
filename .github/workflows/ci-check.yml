@@ -1,0 +1,91 @@
+name: CI check
+on:
+  push:
+    branches: [ci-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-check
+  cancel-in-progress: true
+
+jobs:
+  loom:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Upstream refs and Loom sources
+        run: |
+          git remote add upstream https://github.com/TelegramMessenger/telegram-macos.git
+          git fetch -q upstream loom
+          git submodule update --init --depth 1 -- packages/Loom
+      - name: Build Loom CLI
+        run: time tools/loom/loom --print-bin-path
+      - name: Check and test changed documents
+        run: |
+          bin="$(tools/loom/loom --print-bin-path)"
+          cp "$bin" "$RUNNER_TEMP/loomc-telegram" 2>/dev/null || true
+          failed=0
+          for branch in check-831 check-838 check-751; do
+            echo "::group::$branch"
+            git checkout -q --detach "origin/$branch"
+            git submodule update --init --depth 1 -- packages/Loom
+            base="$(git merge-base HEAD upstream/loom)"
+            for file in $(git diff --name-only --diff-filter=d "$base" HEAD -- '*.loom'); do
+              case "$file" in
+                *.test.loom)
+                  if tools/loom/loom test "$file" > "$RUNNER_TEMP/out" 2>&1; then echo "ok test $file"; tail -2 "$RUNNER_TEMP/out"
+                  else echo "FAILED test $file"; tail -60 "$RUNNER_TEMP/out"; failed=1; fi ;;
+                *)
+                  if tools/loom/loom check "$file" > "$RUNNER_TEMP/out" 2>&1; then echo "ok check $file"
+                  else echo "FAILED check $file"; tail -40 "$RUNNER_TEMP/out"; failed=1; fi ;;
+              esac
+            done
+            echo "::endgroup::"
+          done
+          exit $failed
+      - name: Run the personal channel runtime test
+        if: ${{ !cancelled() }}
+        run: |
+          git checkout -q --detach origin/check-831
+          git submodule update --init --depth 1 -- packages/Loom
+          python3 -I - <<'PY'
+          import pathlib, re
+          source = pathlib.Path("packages/PeerInfoUI/Tests/PeerInfoUITests/PeerInfoLoomPageTests.swift").read_text()
+          name = "testPersonalChannelStatusLoadsCurrentPeerKeyAcrossReuseAndThemes"
+          body = re.search(r"    func " + name + r"\(\).*?\n    }\n", source, re.S).group(0)
+          real = "try PeerInfoLoomRowsItem.source.bundledDocument()"
+          assert real in body
+          body = body.replace(real, "try document()")
+          root = pathlib.Path("packages/StatusProbe")
+          (root / "Tests/StatusProbeTests").mkdir(parents=True)
+          (root / "Package.swift").write_text('''// swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "StatusProbe", platforms: [.macOS(.v10_13)], dependencies: [.package(name: "Loom", path: "../Loom"), .package(path: "../LoomTelegram")], targets: [
+              .testTarget(name: "StatusProbeTests", dependencies: [.product(name: "LoomCore", package: "Loom"), .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomTelegram", package: "LoomTelegram")]),
+          ])
+          ''')
+          (root / "Tests/StatusProbeTests/StatusProbeTests.swift").write_text('''import Foundation
+          import LoomCompiler
+          import LoomCore
+          import LoomTelegram
+          import XCTest
+
+          final class StatusProbeTests: XCTestCase {
+              private func document() throws -> Document {
+                  var root = URL(fileURLWithPath: #filePath)
+                  for _ in 0..<4 { root.deleteLastPathComponent() }
+                  let folder = root.appendingPathComponent("PeerInfoUI/Sources/PeerInfoUI/Loom").resolvingSymlinksInPath()
+                  let file = folder.appendingPathComponent("peer.info.rows.loom")
+                  return try Document(data: LoomCompiler.compile(String(contentsOf: file, encoding: .utf8), prelude: LoomPrelude.telegram, libraries: LoomTelegramLibraries.registry(), trust: .app, modules: LoomScreenBuild.moduleFiles(root: folder), sourceID: file.path).encoded())
+              }
+
+          ''' + body + "}\n")
+          PY
+          swift test --package-path packages/StatusProbe 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
