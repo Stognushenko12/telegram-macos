@@ -1,0 +1,73 @@
+name: CI Linux
+on:
+  push:
+    branches: [ci-linux]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-linux
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { branch: check-831, folder: packages/PeerInfoUI/Sources/PeerInfoUI/Loom }
+          - { branch: check-838, folder: packages/NewsUI/Sources/NewsUI/Loom }
+          - { branch: check-751, folder: packages/InputDataUI/Sources/InputDataUI/Loom }
+    steps:
+      - name: Sources
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 git zlib1g-dev >/dev/null
+          git clone -q --depth 1 --branch "${{ matrix.branch }}" https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git submodule update --init --depth 1 -- packages/Loom
+      - name: Compile documents
+        run: |
+          cd repo
+          swift build -c release --package-path packages/LoomTelegram --product loom-screens > /tmp/build.log 2>&1 || { grep -E 'error' /tmp/build.log | head -30; tail -20 /tmp/build.log; exit 1; }
+          bin="$(swift build -c release --package-path packages/LoomTelegram --show-bin-path)/loom-screens"
+          "$bin" "${{ matrix.folder }}" /tmp/out /tmp/cache
+      - name: Personal channel runtime test
+        if: matrix.branch == 'check-831'
+        run: |
+          cd repo
+          python3 -I - <<'PY'
+          import pathlib, re
+          source = pathlib.Path("packages/PeerInfoUI/Tests/PeerInfoUITests/PeerInfoLoomPageTests.swift").read_text()
+          name = "testPersonalChannelStatusLoadsCurrentPeerKeyAcrossReuseAndThemes"
+          body = re.search(r"    func " + name + r"\(\).*?\n    }\n", source, re.S).group(0)
+          real = "try PeerInfoLoomRowsItem.source.bundledDocument()"
+          assert real in body
+          body = body.replace(real, "try document()")
+          root = pathlib.Path("packages/StatusProbe")
+          (root / "Tests/StatusProbeTests").mkdir(parents=True)
+          (root / "Package.swift").write_text('''// swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "StatusProbe", platforms: [.macOS(.v10_13)], dependencies: [.package(name: "Loom", path: "../Loom"), .package(path: "../LoomTelegram")], targets: [
+              .testTarget(name: "StatusProbeTests", dependencies: [.product(name: "LoomCore", package: "Loom"), .product(name: "LoomTelegram", package: "LoomTelegram")]),
+          ])
+          ''')
+          (root / "Tests/StatusProbeTests/StatusProbeTests.swift").write_text('''import Foundation
+          import LoomCore
+          import LoomTelegram
+          import XCTest
+
+          final class StatusProbeTests: XCTestCase {
+              private func document() throws -> Document {
+                  try Document(data: Data(contentsOf: URL(fileURLWithPath: "/tmp/out/peer.info.rows.loomb")))
+              }
+
+          ''' + body + "}\n")
+          PY
+          ls /tmp/out | grep peer.info.rows
+          swift test --package-path packages/StatusProbe > /tmp/test.log 2>&1; code=$?
+          grep -E "error|passed|failed|Executed" /tmp/test.log | head -40; tail -15 /tmp/test.log
+          exit $code
+        shell: bash {0}
