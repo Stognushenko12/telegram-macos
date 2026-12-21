@@ -28,6 +28,11 @@ jobs:
           apt-get update -qq && apt-get install -y -qq python3 git zlib1g-dev >/dev/null
           git clone -q --depth 1 --branch "${{ matrix.branch }}" https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo && git submodule update --init --depth 1 -- packages/Loom
+      - name: Leave out the AppKit-only parts
+        run: |
+          cd repo/packages/LoomTelegram
+          rm Sources/LoomTelegram/LoomColorHex.swift Sources/LoomTelegram/LoomColorComponents.swift Sources/LoomTelegram/LoomSkinThemeKeys.swift
+          echo 'package.targets = package.targets.filter { !$0.isTest }' >> Package.swift
       - name: Compile documents
         run: |
           cd repo
