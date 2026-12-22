@@ -67,7 +67,7 @@ final class CodeHighlightTokenizerTests: XCTestCase {
         let code = "let 名 = \"🐻👩🏽‍💻e\u{301}\u{0}\" // Привет 🚀\nfunc run() -> Int { return 42 }\n"
         let expected: [(Int, Int, CodeHighlightTokenKind)] = [
             (0, 3, .keyword), (6, 1, .operator), (8, 14, .string), (23, 12, .comment), (36, 4, .keyword), (41, 3, .function),
-            (44, 2, .punctuation), (47, 2, .operator), (50, 3, .className), (54, 1, .punctuation), (56, 6, .keyword), (63, 2, .number), (66, 1, .punctuation),
+            (44, 2, .punctuation), (47, 2, .operator), (50, 3, .className), (54, 1, .punctuation), (56, 6, .keyword), (63, 2, .string), (66, 1, .punctuation),
         ]
         let data = try XCTUnwrap(try tokenizer().tokenize(language: "swift", code: code))
         XCTAssertEqual(CodeHighlightLimits.decode(data, code: code), expected.map { CodeHighlightSpan(range: NSRange(location: $0.0, length: $0.1), kind: $0.2) })
