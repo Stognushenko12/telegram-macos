@@ -237,8 +237,17 @@ jobs:
           cp "$PREFIX/lib/"libopus* repo/core-xprojects/libopus/build/libopus/lib/
           cp "$PREFIX/lib/"libdav1d* repo/core-xprojects/dav1d/build/dav1d/lib/
           echo "== session tests"
+          cp repo/packages/MediaDecodeXPC/Package.swift /tmp/Package.swift
+          python3 - << 'PY'
+          from pathlib import Path
+          path = Path("repo/packages/MediaDecodeXPC/Package.swift")
+          text = path.read_text()
+          text += '\nlet portable = ["MediaDecodeValidation", "MediaDecodeSession", "MediaDecodeSessionTests"]\npackage.targets.removeAll { !portable.contains($0.name) }\npackage.products = []\npackage.dependencies = []\n'
+          path.write_text(text)
+          PY
           set +e
           swift test --package-path repo/packages/MediaDecodeXPC --filter MediaDecodeSessionTests > /tmp/s.log 2>&1; scode=$?
+          cp /tmp/Package.swift repo/packages/MediaDecodeXPC/Package.swift
           grep -E "error:|Executed|' (failed|passed|skipped)" /tmp/s.log | sort -u | cut -c1-300 | head -80
           [ $scode = 0 ] || { tail -40 /tmp/s.log | cut -c1-400; exit $scode; }
           mkdir -p repo/tools/tests/video-playback/fixtures
@@ -317,5 +326,21 @@ jobs:
           echo "== package tests"
           swift test --package-path repo/packages/MediaDecodeXPC > /tmp/p.log 2>&1; pcode=$?
           grep -E "error:|Executed|' (failed|passed|skipped)|XCTSkip" /tmp/p.log | sort -u | cut -c1-300 | head -160
-          [ $pcode = 0 ] || { tail -80 /tmp/p.log | cut -c1-400; exit $pcode; }
+          if [ $pcode != 0 ]; then
+            tail -80 /tmp/p.log | cut -c1-400
+            echo "== loom package tests"
+            git clone -q --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git loom
+            git -C loom rev-parse HEAD
+            mkdir -p loom/core-xprojects/FFmpeg/build loom/core-xprojects/libvpx/build/libvpx/lib loom/core-xprojects/libopus/build/libopus/lib loom/core-xprojects/dav1d/build/dav1d/lib loom/tools/tests/video-playback/fixtures
+            ln -s "$GITHUB_WORKSPACE/ffmpeg" loom/core-xprojects/FFmpeg/build/ffmpeg
+            cp "$PREFIX/lib/"libvpx* loom/core-xprojects/libvpx/build/libvpx/lib/
+            cp "$PREFIX/lib/"libopus* loom/core-xprojects/libopus/build/libopus/lib/
+            cp "$PREFIX/lib/"libdav1d* loom/core-xprojects/dav1d/build/dav1d/lib/
+            cp repo/tools/tests/video-playback/fixtures/* loom/tools/tests/video-playback/fixtures/
+            swift test --package-path loom/packages/MediaDecodeXPC > /tmp/l.log 2>&1; lcode=$?
+            echo "loom package exit $lcode"
+            grep -E "error:|Executed|' (failed|passed|skipped)|XCTSkip" /tmp/l.log | sort -u | cut -c1-300 | head -160
+            tail -40 /tmp/l.log | cut -c1-400
+            exit $pcode
+          fi
         shell: bash {0}
