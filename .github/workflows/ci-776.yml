@@ -49,8 +49,6 @@ jobs:
           cd loom && git log --oneline -1 && xcodebuild -version
           swift package describe --type json > /tmp/package.json
           python3 -c 'import json; [print(t["name"], t.get("target_dependencies")) for t in json.load(open("/tmp/package.json"))["targets"] if "Asset" in t["name"]]'
-          swift build --target LoomAssetServer 2>&1 | tail -3
-          swift build --target LoomTools 2>&1 | tail -3
           cat >> Package.swift <<'SWIFT'
           let keptTargets: Set<String> = ["LoomSIMD", "LoomGeometry", "LoomCoreAnimation", "LoomGame", "LoomCore", "LoomWireBytes", "LoomAssetWire", "LoomAssetCore", "LoomAssetServer", "LoomAssetClient", "LoomServiceSandbox", "LoomPayloadTransport", "LoomCMSVerifierServer", "LoomAssetTests"]
           package.targets.removeAll { !keptTargets.contains($0.name) }
@@ -58,3 +56,9 @@ jobs:
           SWIFT
           swift test 2>&1 | grep -vE '^\[[0-9]+ ?/' | tail -120
           exit "${PIPESTATUS[0]}"
+      - name: Which file stops LoomTools
+        continue-on-error: true
+        shell: bash
+        run: |
+          cd loom && git checkout -q Package.swift
+          swift build --target LoomTools 2>&1 | grep -E 'error:|complete' | head
