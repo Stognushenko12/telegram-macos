@@ -1,0 +1,20 @@
+name: CI displays rs
+on:
+  push:
+    branches: [ci-displays-rs]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          mkdir -p mini/src; cd mini
+          printf '[package]\nname = "mini"\nversion = "0.1.0"\nedition = "2024"\n[dependencies]\nsafer-ffi = { version = "0.1", default-features = false, features = ["std"] }\nwinsafe = { version = "0.0.29", features = ["gdi"] }\ndisplay-info = "0.5"\n' > Cargo.toml
+          cp ../displays.rs src/displays.rs; echo 'pub mod displays;' > src/lib.rs
+          cargo test -- --nocapture 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -110
+          cargo tree --depth 2 2>&1 | grep -E 'windows |windows-sys|winsafe|display-info'
+          powershell -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Format-List DeviceName,Bounds,WorkingArea,Primary"
