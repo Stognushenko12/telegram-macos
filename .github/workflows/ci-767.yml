@@ -1,0 +1,37 @@
+name: CI 767
+on:
+  push:
+    branches: [ci-767]
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 15
+    steps:
+      - name: Generate
+        shell: bash
+        run: |
+          apt-get -qq update >/dev/null && apt-get -qq install -y ffmpeg python3 >/dev/null
+          ffmpeg -version | head -1
+          python3 - <<'PY'
+          w,h,n=16,16,10
+          with open('/tmp/source.yuv','wb') as f:
+              for i in range(n):
+                  f.write(bytes((16+i*20+x+y*2)%236 for y in range(h) for x in range(w)))
+                  f.write(bytes([90+i])*(w*h//4)); f.write(bytes([160-i])*(w*h//4))
+          PY
+          raw="-f rawvideo -pixel_format yuv420p -video_size 16x16 -framerate 10 -i /tmp/source.yuv"
+          flags="-map_metadata -1 -fflags +bitexact -flags:v +bitexact"
+          ffmpeg -v error -y $raw -c:v libvpx-vp9 -lossless 1 -g 5 -keyint_min 5 -auto-alt-ref 0 -lag-in-frames 0 $flags /tmp/vp9.webm
+          ffmpeg -v error -y $raw -c:v libvpx -crf 10 -b:v 100k $flags /tmp/vp8.webm
+          ffmpeg -v error -y $raw -c:v mpeg4 -q:v 5 $flags /tmp/mpeg4.avi
+          for f in vp9.webm vp8.webm mpeg4.avi; do
+            echo "FILE $f $(stat -c %s /tmp/$f) $(sha256sum < /tmp/$f | cut -c1-16)"
+            ffprobe -v error -show_entries packet=pts,duration,flags,size -of csv=p=0 /tmp/$f | tr '\n' ' '; echo
+            echo "B64 $(base64 -w0 /tmp/$f)"
+          done
+          ffmpeg -v error -i /tmp/vp9.webm -f rawvideo - | cmp - /tmp/source.yuv && echo VP9 LOSSLESS
