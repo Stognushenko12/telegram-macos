@@ -1,0 +1,114 @@
+name: CI 778
+on:
+  push:
+    branches: [ci-778]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-778
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    steps:
+      - name: Portable targets
+        run: |
+          git clone -q --depth 1 --branch check-778 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1 && cd packages/LiveCaptions
+          cat >> Package.swift <<'T'
+          let portable = ["LiveCaptionsContract", "LiveCaptionsStreams", "LiveCaptionsStreamsTests"]
+          package.products.removeAll()
+          package.targets.removeAll { !portable.contains($0.name) }
+          T
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+  native:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 25
+    steps:
+      - name: Real recognizer behind the portable streams
+        run: |
+          set -e
+          apt-get update -qq && apt-get install -y -qq curl espeak-ng sox python3 >/dev/null
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1
+          git clone -q --depth 1 --branch check-778 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          sha=$(git ls-tree HEAD submodules/tinyasr | awk '{print $3}')
+          rmdir submodules/tinyasr
+          git clone -q --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git submodules/tinyasr
+          git -C submodules/tinyasr sparse-checkout set --no-cone /Cargo.toml /src/ /include/ /models/en-ru-uk.tzf.gz /models/silero_vad.onnx.gz
+          git -C submodules/tinyasr checkout -q "$sha"
+          (cd submodules/tinyasr && ~/.cargo/bin/cargo rustc --lib --release --offline --features c-api --crate-type staticlib 2>&1 | tail -3)
+          mkdir -p core-xprojects/tinyasr/build
+          cp submodules/tinyasr/target/release/libtinyasr.a core-xprojects/tinyasr/build/
+          gunzip -c submodules/tinyasr/models/en-ru-uk.tzf.gz > /tmp/asr
+          gunzip -c submodules/tinyasr/models/silero_vad.onnx.gz > /tmp/vad
+          espeak-ng -v en-us -s 140 "Good morning. The weather is very nice today, and we are going to the park." --stdout | sox -t wav - -r 16000 -c 1 -e float -b 32 -t raw /tmp/pcm
+          cd packages/LiveCaptions
+          mkdir -p Tests/NativeProbeTests
+          python3 - <<'P'
+          s = open('Tests/LiveCaptionsCoreTests/CaptionRecognizerTests.swift').read()
+          a = s.index('    func testTruncatedModelsAreRefusedByTheLibrary'); b = s.index('    func testCorpusMatchesTheReferenceService')
+          open('Tests/NativeProbeTests/NativeProbeTests.swift', 'w').write('''import XCTest
+          import LiveCaptionsContract
+          import LiveCaptionsCore
+          import LiveCaptionsStreams
+
+          final class NativeProbeTests: XCTestCase {
+          ''' + s[a:b] + '''
+              func testRealModelThroughTheStreams() throws {
+                  func bytes(_ path: String) throws -> [UInt8] { [UInt8](try Data(contentsOf: URL(fileURLWithPath: path))) }
+                  let asr = try bytes("/tmp/asr"), vad = try bytes("/tmp/vad")
+                  let streams = CaptionStreams { try CaptionModels(recognizer: $0, voiceDetector: $1, threads: $2) }
+                  for count in [1, 4, 64, 4096, asr.count / 2, asr.count - 1] {
+                      streams.load(recognizer: Array(asr.prefix(count)), voiceDetector: vad, threads: 2) { error, languages in
+                          print("truncated to", count, "->", error ?? "loaded")
+                          XCTAssertTrue(error?.hasPrefix("the model didn't load") == true)
+                          XCTAssertEqual(languages, [])
+                      }
+                  }
+                  streams.load(recognizer: asr, voiceDetector: Array(vad.prefix(vad.count / 2)), threads: 2) { error, _ in
+                      print("truncated detector ->", error ?? "loaded")
+                      XCTAssertNotNil(error)
+                  }
+                  streams.load(recognizer: asr, voiceDetector: vad, threads: 2) { error, languages in
+                      XCTAssertNil(error)
+                      XCTAssertEqual(languages, ["en", "ru", "uk"])
+                  }
+                  let raw = try Data(contentsOf: URL(fileURLWithPath: "/tmp/pcm"))
+                  let blocks = stride(from: 0, to: raw.count - raw.count % 4, by: 6400).map { raw[$0 ..< min(raw.count - raw.count % 4, $0 + 6400)] }
+                  let models = try CaptionModels(recognizer: asr, voiceDetector: vad, threads: 2)
+                  let direct = try XCTUnwrap(CaptionSession(models: models, languages: ["en"]))
+                  var expected: [Data] = []
+                  for block in blocks { expected.append(direct.pushRaw(LiveCaptionsXPCInterface.decode(Data(block))!)) }
+                  expected.append(direct.finishRaw())
+                  for _ in 0 ..< 2 {
+                      streams.open(1, languages: "en") { XCTAssertTrue($0) }
+                      var received: [Data] = []
+                      for block in blocks { streams.append(1, samples: Data(block)) { received.append($0) } }
+                      let closed = expectation(description: "closed")
+                      streams.close(1, deliver: { received.append($0) }, reply: { closed.fulfill() })
+                      wait(for: [closed], timeout: 120)
+                      XCTAssertEqual(received, expected)
+                  }
+                  print(String(decoding: expected.filter { String(decoding: $0, as: UTF8.self).contains("commit") }.last ?? Data(), as: UTF8.self).prefix(600))
+              }
+          }
+          ''')
+          P
+          cat >> Package.swift <<'T'
+          package.products.removeAll()
+          package.targets.removeAll { !["LiveCaptionsContract", "LiveCaptionsStreams", "LiveCaptionsCore", "TinyASR"].contains($0.name) }
+          package.targets.append(.testTarget(name: "NativeProbeTests", dependencies: ["LiveCaptionsContract", "LiveCaptionsCore", "LiveCaptionsStreams"]))
+          T
+          set +e
+          swift test -Xcc -I/usr/lib/swift -Xlinker -lm 2>&1 | tail -70
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
