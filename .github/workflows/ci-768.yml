@@ -18,7 +18,7 @@ jobs:
           cd repo
           git submodule update --init --depth 1 -- packages/Loom || exit 1
           git submodule status packages/Loom
-          sed -i 's/"LoomWireBytes", "LoomTiledImport"/"LoomWireBytes", "LoomAudioPayload", "LoomTiledImport"/' packages/Loom/Package.swift
+          sed -i 's/"LoomWireBytes", "LoomTiledImport"/"LoomWireBytes", "LoomAudioPayload", "LoomPayloadTransport", "LoomTiledImport"/' packages/Loom/Package.swift
           git -C packages/Loom diff --stat
           cd packages/TelegramXPC
           sed -i '/.target(name: "AudioDecodeServer", condition/d' Package.swift
