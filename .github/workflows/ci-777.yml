@@ -1,0 +1,29 @@
+name: CI 777
+on:
+  push:
+    branches: [ci-777]
+permissions:
+  contents: read
+jobs:
+  loom-models:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [46ee07a6a52e5ef0598179e0ac54f6a44690478b, main]
+    steps:
+      - name: Build the model modules with the manifest opened
+        run: |
+          git clone -q --filter=blob:none https://github.com/TelegramMessenger/Loom.git Loom && cd Loom && git checkout -q ${{ matrix.ref }}
+          git log -1 --format='%h %s'
+          sed -i 's/"LoomWireBytes", /"LoomWireBytes", "LoomModelPayload", "LoomGLTF", /' Package.swift
+          grep -n 'portableTargets: Set' Package.swift
+          for t in LoomSIMD LoomModelPayload LoomGLTF; do
+            swift build --target $t > /tmp/$t.log 2>&1; echo "RESULT $t exit=$?"
+            grep -E 'error:' /tmp/$t.log | sed 's/^.*Loom\/Sources/Sources/' | sort -u | head -40
+          done
+          echo "== typecheck LoomGLTF without images"
+          for f in Sources/LoomGLTF/*.swift; do grep -HnE '^import (CoreGraphics|ImageIO)|CFGetTypeID|simd_(float|slerp|determinant|inverse)|\.inverse|matrix_identity' $f; done | wc -l
+        shell: bash {0}
