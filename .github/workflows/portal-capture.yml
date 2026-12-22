@@ -18,8 +18,8 @@ jobs:
           dpkg-query -W xdg-desktop-portal xdg-desktop-portal-gtk
       - name: Capture
         run: |
-          mkdir -p "$HOME/portal/Папка с файлами" out
-          cd "$HOME/portal"; echo a > "a b.txt"; echo b > "Отчёт №1.txt"; echo c > "c#1%.txt"; cd - >/dev/null
+          mkdir -p "$HOME/portal/Папка с файлами" "$HOME/portal/files" out
+          cd "$HOME/portal/files"; echo a > "a b.txt"; echo b > "Отчёт №1.txt"; echo c > "c#1%.txt"; cd - >/dev/null
           cat > capture.py <<'PY'
           import json, os, subprocess, sys, time
           import gi
@@ -38,31 +38,48 @@ jobs:
                   elif item == "wait": time.sleep(1.5)
                   else: subprocess.run(["xdotool", "key", item])
                   time.sleep(0.4)
+          def plain(value):
+              kind = value.get_type_string()
+              if kind == "ay": return {"path": bytes(value.unpack()).rstrip(b"\0").decode()}
+              if kind == "b": return {"flag": value.unpack()}
+              if kind == "s": return {"string": value.unpack()}
+              return {"filters": [{"name": n, "rules": [list(r) for r in rules]} for n, rules in value.unpack()]}
+          exchanges = []
           def run(name, method, options, act):
               token = "tg_" + name
               handle = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
               got, loop = [], GLib.MainLoop()
               def response(_, __, where, ___, ____, body):
-                  got.append(body); loop.quit()
+                  got.append(body.unpack()); loop.quit()
               sub = bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", handle, None, 0, response)
               options = dict(options, handle_token=GLib.Variant("s", token))
-              args = GLib.Variant("(ssa{sv})", ("", "Title " + name, options))
-              returned = portal(("org.freedesktop.portal.FileChooser", method), args).unpack()[0]
+              returned = portal(("org.freedesktop.portal.FileChooser", method), GLib.Variant("(ssa{sv})", ("", "", options))).unpack()[0]
+              assert returned == handle, (returned, handle)
               def later():
-                  shot(name); act(handle); shot(name + "-after"); return False
-              GLib.timeout_add(3500, later); GLib.timeout_add(25000, loop.quit); loop.run()
+                  shot(name); act(handle); return False
+              GLib.timeout_add(3500, later); GLib.timeout_add(16000, loop.quit); loop.run()
               bus.signal_unsubscribe(sub)
-              print(json.dumps({"name": name, "method": method, "request": args.print_(True), "handle_matches": returned == handle, "response": got[0].print_(True) if got else None}, ensure_ascii=False), flush=True)
-          folder = GLib.Variant("ay", home.encode() + b"\0")
+              exchanges.append({"name": name, "method": method, "options": {k: plain(v) for k, v in sorted(options.items())},
+                                "response": {"code": got[0][0], "uris": got[0][1].get("uris", [])} if got else None})
+          def click(x, y, *mods):
+              subprocess.run(["xdotool", "mousemove", str(x), str(y)] + [a for m in mods for a in ("keydown", m)] + ["click", "1"] + [a for m in mods for a in ("keyup", m)]); time.sleep(0.8)
+          text = lambda v: GLib.Variant("s", v)
           flag = lambda v: GLib.Variant("b", v)
+          folder = lambda v: GLib.Variant("ay", v.encode() + b"\0")
           filters = GLib.Variant("a(sa(us))", [("*.txt", [(0, "*.[tT][xX][tT]")])])
+          base = lambda where=home + "/files", many=False, directory=False: {"modal": flag(True), "multiple": flag(many), "directory": flag(directory), "current_folder": folder(where)}
+          select, cancel, first, third = (1137, 855), (1048, 855), (306, 119), (330, 165)
           close = lambda handle: bus.call_sync("org.freedesktop.portal.Desktop", handle, "org.freedesktop.portal.Request", "Close", None, None, 0, 5000)
-          run("open_dismiss", "OpenFile", {"modal": flag(True), "current_folder": folder}, lambda h: keys("Escape"))
-          run("open_unicode", "OpenFile", {"current_folder": folder, "filters": filters}, lambda h: keys("ctrl+l", "ctrl+a", f"text:{home}/a b.txt", "wait", "Return", "wait", "Return"))
-          run("open_multiple", "OpenFile", {"multiple": flag(True), "current_folder": folder, "filters": filters}, lambda h: keys("Tab", "wait", "ctrl+a", "wait", "Return", "wait"))
-          run("open_folder", "OpenFile", {"directory": flag(True), "current_folder": folder}, lambda h: keys("Return", "wait", "Return"))
-          run("save", "SaveFile", {"current_name": GLib.Variant("s", "Отчёт 2.txt"), "current_folder": folder, "filters": filters}, lambda h: keys("Return", "wait"))
-          run("open_closed", "OpenFile", {"current_folder": folder}, close)
+          run("open_file", "OpenFile", dict(base(), filters=filters), lambda h: (click(*third), click(*select)))
+          run("open_files", "OpenFile", dict(base(many=True), filters=filters), lambda h: (click(*first), click(*third, "shift"), click(*select)))
+          run("open_folder", "OpenFile", base(home + "/Папка с файлами", directory=True), lambda h: click(*select))
+          save = {"modal": flag(True), "current_folder": folder(home + "/files"), "current_name": text("Отчёт 2.txt"), "filters": filters}
+          run("save_file", "SaveFile", save, lambda h: keys("Return"))
+          run("cancel_button", "OpenFile", base(), lambda h: click(*cancel))
+          run("escape", "OpenFile", base(), lambda h: keys("Escape"))
+          run("closed_by_caller", "OpenFile", base(), close)
+          versions = dict(l.split() for l in subprocess.check_output(["dpkg-query", "-W", "xdg-desktop-portal", "xdg-desktop-portal-gtk"], text=True).splitlines())
+          json.dump({"packages": versions, "interface": version, "exchanges": exchanges}, open("out/file-chooser-portal.json", "w"), ensure_ascii=False, indent=2)
           PY
           cat > session.sh <<'SH'
           openbox & sleep 1
