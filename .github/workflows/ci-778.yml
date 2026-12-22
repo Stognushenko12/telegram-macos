@@ -11,28 +11,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  base:
+  flake:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - name: Resampler tests on loom
+      - name: Chunked resampling in separate processes
         run: |
-          sysctl -n machdep.cpu.brand_string
-          git clone -q --depth 1 --branch loom --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git repo
-          cd repo && git log --oneline -1 && cd packages/LiveCaptions
-          python3 - <<'P'
-          p = 'Tests/LiveCaptionsCoreTests/LiveCaptionsKnownAnswerTests.swift'
-          s = open(p).read()
-          s = s[:s.index('final class LiveCaptionsXPCKnownAnswerTests')].replace('@testable import LiveCaptionsCore\n', '').replace('@testable import LiveCaptionsServer\n', '')
-          old = "{ Float(sin(Double($0) * 0.37) * 0.8 + cos(Double($0) * 0.011) * 0.15) }"
-          assert s.count(old) == 1
-          s = s.replace(old, "{ (index: Int) -> Float in\nlet x = Double(index)\nlet a: Double = sin(x * 0.37) * 0.8\nlet b: Double = cos(x * 0.011) * 0.15\nreturn Float(a + b)\n}")
-          open(p, 'w').write(s)
-          P
-          cat >> Package.swift <<'T'
+          git clone -q --depth 1 --branch loom --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git loom
+          git clone -q --depth 1 --branch check-778 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git branch
+          for tree in loom branch; do
+            git -C $tree log --oneline -1
+            cat >> $tree/packages/LiveCaptions/Package.swift <<'T'
           package.products.removeAll()
-          package.targets.removeAll { $0.name != "LiveCaptions" }
-          package.targets.append(.testTarget(name: "ResamplerTests", dependencies: ["LiveCaptions"], path: "Tests/LiveCaptionsCoreTests", sources: ["CallCaptionsEngineTests.swift", "LiveCaptionsKnownAnswerTests.swift"]))
+          package.targets.removeAll { !["LiveCaptions", "LiveCaptionsContract"].contains($0.name) }
+          package.targets.append(.testTarget(name: "ResamplerTests", dependencies: ["LiveCaptions"], path: "Tests/LiveCaptionsCoreTests", sources: ["CallCaptionsEngineTests.swift"]))
           T
-          swift test -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=600 2>&1 | grep -E "error:|Test Case.*(passed|failed)|Executed" | cut -c1-260 | sort -u
+            swift build --build-tests --package-path $tree/packages/LiveCaptions 2>&1 | grep -E "error|Compiling|Build" | tail -3
+            bundle=$(find $tree/packages/LiveCaptions/.build/ -name '*.xctest' -type d | head -1)
+            pass=0; fail=0
+            for i in $(seq 40); do
+              if xcrun xctest -XCTest ResamplerTests.CaptionResamplerTests/testChunkedInputMatchesOneShot "$bundle" > /tmp/out 2>&1 && grep -q "Executed 1 test, with 0 failures" /tmp/out; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+            done
+            echo "RESULT $tree pass=$pass fail=$fail"; tail -2 /tmp/out | cut -c1-200
+          done
         shell: bash {0}
