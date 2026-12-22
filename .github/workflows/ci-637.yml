@@ -1,0 +1,98 @@
+name: CI 637
+on:
+  push:
+    branches: [ci-637]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Test portable call video frames
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch check-637 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log --oneline -1
+          swift --version
+          pkg=/tmp/CallVideoFrame
+          mkdir -p "$pkg/Sources/CallVideoFrame" "$pkg/Tests/CallVideoFrameTests"
+          cat > "$pkg/Package.swift" <<'EOF'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(
+              name: "CallVideoFrame",
+              targets: [
+                  .target(name: "CallVideoFrame"),
+                  .testTarget(name: "CallVideoFrameTests", dependencies: ["CallVideoFrame"]),
+              ]
+          )
+          EOF
+          sed -i 's/^          //' "$pkg/Package.swift"
+          cp packages/CallVideoLayer/Sources/CallVideoFrame.swift "$pkg/Sources/CallVideoFrame/CallVideoFrame.swift"
+          printf 'import Foundation\npublic struct CGSize: Equatable {\n    public var width: Double\n    public var height: Double\n    public init(width: Double, height: Double) {\n        self.width = width\n        self.height = height\n    }\n}\npublic typealias CGFloat = Double\n' > "$pkg/Sources/CallVideoFrame/Geometry.swift"
+          printf 'public enum OngoingCallVideoOrientation {\n    case rotation0\n    case rotation90\n    case rotation180\n    case rotation270\n}\n' > "$pkg/Sources/CallVideoFrame/Orientation.swift"
+          sed -n '/^extension CallVideoFrame {$/,/^}$/p' packages/CallVideoLayer/Sources/MetalVideoRenderView.swift > "$pkg/Sources/CallVideoFrame/FrameOrientation.swift"
+          sed -n '/^open class CallVideo {$/,/^    public var videoMetricsDidUpdate/p' packages/CallVideoLayer/Sources/MetalCallVideoView.swift | sed '$d' > "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          echo '}' >> "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          sed -i '1i import Foundation' "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          sed -n '/^extension CallVideoFrame {$/,/^}$/p' packages/CallVideoLayer/Sources/MetalCallVideoView.swift >> "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          sed '/^import Metal$/d; /^import TelegramVoip$/d; s/^@testable import CallVideoLayer$/@testable import CallVideoFrame/; /^@testable import PrivateCallScreen$/d' packages/PrivateCallScreen/Tests/PrivateCallScreenTests/PeerCallVideoTests.swift | awk 'BEGIN{skip=0} /^    func testNativeMetricsFromDisplayAspect/{skip=1} /^final class PeerCallVideoRequestsTests/{skip=1} !skip{print} /^    func testNativeMetricsFromDisplayAspect/{print "}"}' > "$pkg/Tests/CallVideoFrameTests/PeerCallVideoTests.swift"
+          sed -i '1i import Foundation' "$pkg/Tests/CallVideoFrameTests/PeerCallVideoTests.swift"
+          echo '== portable sources'
+          wc -l "$pkg"/Sources/CallVideoFrame/*.swift "$pkg"/Tests/CallVideoFrameTests/*.swift
+          grep -n 'func test' "$pkg/Tests/CallVideoFrameTests/PeerCallVideoTests.swift"
+          cat "$pkg/Sources/CallVideoFrame/FrameOrientation.swift"
+          cat "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          swift test --package-path "$pkg" 2>&1 | tee /tmp/frame-test.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Test portable call video frames on macOS
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch check-637 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log --oneline -1
+          sw_vers
+          swift --version
+          pkg=/tmp/CallVideoFrame
+          mkdir -p "$pkg/Sources/CallVideoFrame" "$pkg/Tests/CallVideoFrameTests"
+          cat > "$pkg/Package.swift" <<'EOF'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(
+              name: "CallVideoFrame",
+              platforms: [.macOS(.v10_13)],
+              targets: [
+                  .target(name: "CallVideoFrame"),
+                  .testTarget(name: "CallVideoFrameTests", dependencies: ["CallVideoFrame"]),
+              ]
+          )
+          EOF
+          sed -i '' 's/^          //' "$pkg/Package.swift"
+          cp packages/CallVideoLayer/Sources/CallVideoFrame.swift "$pkg/Sources/CallVideoFrame/CallVideoFrame.swift"
+          printf 'import CoreGraphics\n' > "$pkg/Sources/CallVideoFrame/Geometry.swift"
+          printf 'public enum OngoingCallVideoOrientation {\n    case rotation0\n    case rotation90\n    case rotation180\n    case rotation270\n}\n' > "$pkg/Sources/CallVideoFrame/Orientation.swift"
+          sed -n '/^extension CallVideoFrame {$/,/^}$/p' packages/CallVideoLayer/Sources/MetalVideoRenderView.swift > "$pkg/Sources/CallVideoFrame/FrameOrientation.swift"
+          sed -n '/^open class CallVideo {$/,/^    public var videoMetricsDidUpdate/p' packages/CallVideoLayer/Sources/MetalCallVideoView.swift | sed '$d' > "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          echo '}' >> "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          sed -i '' '1i\
+          import Foundation
+          ' "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          sed -n '/^extension CallVideoFrame {$/,/^}$/p' packages/CallVideoLayer/Sources/MetalCallVideoView.swift >> "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
+          sed '/^import Metal$/d; /^import TelegramVoip$/d; s/^@testable import CallVideoLayer$/@testable import CallVideoFrame/; /^@testable import PrivateCallScreen$/d' packages/PrivateCallScreen/Tests/PrivateCallScreenTests/PeerCallVideoTests.swift | awk 'BEGIN{skip=0} /^    func testNativeMetricsFromDisplayAspect/{skip=1} /^final class PeerCallVideoRequestsTests/{skip=1} !skip{print} /^    func testNativeMetricsFromDisplayAspect/{print "}"}' > "$pkg/Tests/CallVideoFrameTests/PeerCallVideoTests.swift"
+          sed -i '' '1i\
+          import Foundation
+          ' "$pkg/Tests/CallVideoFrameTests/PeerCallVideoTests.swift"
+          grep -n 'func test' "$pkg/Tests/CallVideoFrameTests/PeerCallVideoTests.swift"
+          swift test --package-path "$pkg" 2>&1 | tee /tmp/frame-test.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
