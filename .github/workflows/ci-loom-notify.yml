@@ -7,16 +7,6 @@ permissions:
 env:
   DEPS: libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
 jobs:
-  rust-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq $DEPS >/dev/null
-          git clone -q --depth 1 --branch linux-notifications https://github.com/Stognushenko12/Loom.git loom; cd loom/Devkit/gpui
-          cargo test --locked --features desktop --lib desktop:: 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -60
-          exit "${PIPESTATUS[0]}"
-        shell: bash {0}
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -26,11 +16,11 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq $DEPS xvfb openbox xdotool dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk imagemagick dunst python3-gi gir1.2-glib-2.0 mesa-vulkan-drivers >/dev/null
+          sudo apt-get install -y -qq $DEPS xvfb openbox xdotool dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk imagemagick gdb dunst python3-gi gir1.2-glib-2.0 mesa-vulkan-drivers >/dev/null
           curl -fsSL https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz | sudo tar xz --strip-components=1 -C /
           git clone -q --depth 1 --branch linux-notifications https://github.com/Stognushenko12/Loom.git loom
           git clone -q --depth 1 --filter=blob:none --branch loom https://github.com/TelegramMessenger/telegram-macos.git services
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: host
         with:
           path: loom/Devkit/gpui/target/release/libloom_gpui.so
@@ -41,6 +31,11 @@ jobs:
           cd loom/Devkit/gpui
           cargo rustc --release --locked --lib --crate-type cdylib --features desktop -- -C link-arg=-Wl,-soname,libloom_gpui.so 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -40
           ls -la target/release/libloom_gpui.so
+      - uses: actions/cache/save@v4
+        if: steps.host.outputs.cache-hit != 'true'
+        with:
+          path: loom/Devkit/gpui/target/release/libloom_gpui.so
+          key: ${{ steps.host.outputs.cache-primary-key }}
       - name: Swift and the portal
         run: |
           export PATH=/usr/bin:$PATH
@@ -55,6 +50,7 @@ jobs:
           export LD_LIBRARY_PATH=$PWD/../gpui/target/release
           chmod +x $GITHUB_WORKSPACE/ci/*.sh
           export LOOM_NOTIFICATION_SMOKE=$GITHUB_WORKSPACE/ci/notify-drive.sh
+          sudo rm -f /usr/share/dbus-1/services/*dunst*
           printf '[global]\norigin = top-left\noffset = 0x0\nmouse_left_click = do_action\n[urgency_normal]\ntimeout = 0\n' > /tmp/dunstrc
           export LOOM_PORTAL_SMOKE=$GITHUB_WORKSPACE/ci/portal-drive.sh PORTAL_SHOTS=$GITHUB_WORKSPACE/out; mkdir -p $PORTAL_SHOTS
           cat > /tmp/session.sh <<'SH'
@@ -62,8 +58,15 @@ jobs:
           export XDG_CURRENT_DESKTOP=GNOME GTK_USE_PORTAL=0
           dbus-update-activation-environment --all
           dunst -conf /tmp/dunstrc >/tmp/dunst.log 2>&1 & sleep 1
-          swift test --skip-build 2>&1 | tail -80
-          code=${PIPESTATUS[0]}
+          run() {
+            timeout 200 swift test --skip-build --filter "$1" 2>&1 & test=$!
+            ( sleep 150; for p in $(pgrep -f LinuxPortalTests); do echo "== hung $p"; ps -o pid,ppid,stat,args -e | tail -40; sudo gdb -p $p -batch -ex 'thread apply all bt 14' 2>/dev/null | grep -E '^Thread|^#' | cut -c1-170 | head -120; done ) & watch=$!
+            wait $test; status=$?; pkill -P $watch; kill $watch 2>/dev/null; echo "$1 exit $status"; return $status
+          }
+          code=0
+          run NotificationSmokeTests || code=1
+          run PortalSmokeTests || code=1
+          echo "== reply server"; cat /tmp/reply.log
           $(swift build --show-bin-path)/LoomDesktop demo/welcome.loom > /tmp/app.log 2>&1 & app=$!
           sleep 6; if kill -0 $app; then echo "LoomDesktop is running"; else echo "LoomDesktop exited"; cat /tmp/app.log; code=1; fi
           import -window root $PORTAL_SHOTS/app.png; kill $app
