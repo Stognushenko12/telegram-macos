@@ -20,14 +20,11 @@ jobs:
           mkdir -p /tmp/particles/Sources/Particles /tmp/particles/Tests/ParticlesTests
           cp packages/LockdownMode/Sources/LockdownDialogs/ConfirmationParticles.swift /tmp/particles/Sources/Particles/
           cp packages/LockdownMode/Tests/LockdownDialogsTests/ConfirmationParticlesTests.swift /tmp/particles/Tests/ParticlesTests/
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path('/tmp/particles/Tests/ParticlesTests/ConfirmationParticlesTests.swift')
-          text = path.read_text().replace('@testable import LockdownDialogs', '@testable import Particles')
-          marker = '    func testConfirmationStaysUsableWithoutDrawingParticles()'
-          text = text[:text.index(marker)] + '}\n'
-          path.write_text(text)
-          Path('/tmp/particles/Package.swift').write_text('''// swift-tools-version:5.9
+          sed -i 's/@testable import LockdownDialogs/@testable import Particles/' /tmp/particles/Tests/ParticlesTests/ConfirmationParticlesTests.swift
+          sed -i '/func testConfirmationStaysUsableWithoutDrawingParticles()/,$d' /tmp/particles/Tests/ParticlesTests/ConfirmationParticlesTests.swift
+          echo '}' >> /tmp/particles/Tests/ParticlesTests/ConfirmationParticlesTests.swift
+          cat > /tmp/particles/Package.swift <<'EOF'
+          // swift-tools-version:5.9
           import PackageDescription
           let package = Package(
               name: "Particles",
@@ -36,8 +33,7 @@ jobs:
                   .testTarget(name: "ParticlesTests", dependencies: ["Particles"]),
               ]
           )
-          ''')
-          PY
+          EOF
           cd /tmp/particles
           swift --version
           swift test 2>&1 | tail -60
