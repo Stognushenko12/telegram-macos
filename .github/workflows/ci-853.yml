@@ -1,0 +1,36 @@
+name: CI 853
+on:
+  push:
+    branches: [ci-853]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Test PlatformLinux
+        run: |
+          git clone -q --depth 1 --branch check-853 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo/packages/PlatformServices
+          # The rest of PlatformServices needs CoreGraphics until task 182 lands.
+          find Sources/PlatformServices -name '*.swift' ! -name PlatformFilePanels.swift -delete
+          sed -i '/^import CoreGraphics$/d' Sources/PlatformServices/PlatformFilePanels.swift
+          echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Test PlatformServices
+        run: |
+          git clone -q --depth 1 --branch check-853 https://github.com/Stognushenko12/telegram-macos.git repo
+          xcodebuild -version
+          swift test --package-path repo/packages/PlatformServices 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
