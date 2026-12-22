@@ -1,0 +1,38 @@
+name: CI 775
+on:
+  push:
+    branches: [ci-775]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-775
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 40
+    steps:
+      - name: Sources
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 git zlib1g-dev >/dev/null
+          git clone -q --depth 1 --branch check-775 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1 && git submodule update --init --depth 1 -- packages/Loom
+      - name: Leave out the AppKit parts
+        run: |
+          cd repo/packages
+          rm LoomTelegram/Sources/LoomTelegram/LoomColorHex.swift LoomTelegram/Sources/LoomTelegram/LoomColorComponents.swift LoomTelegram/Sources/LoomTelegram/LoomSkinThemeKeys.swift
+          echo 'package.targets = package.targets.filter { !$0.isTest }' >> LoomTelegram/Package.swift
+          echo 'package.targets = package.targets.filter { !$0.isTest }' >> LoomTelegramAPI/Package.swift
+          printf 'let portable: Set<String> = ["LoomTelegramAddons", "LoomCompilerContract", "LoomCompilerCore", "LoomCompilerCoreTests"]\npackage.targets = package.targets.filter { portable.contains($0.name) }\npackage.products = package.products.filter { portable.contains($0.name) }\n' >> LoomCompilerXPC/Package.swift
+      - name: Test the portable core
+        run: |
+          cd repo
+          swift --version
+          swift test --package-path packages/LoomCompilerXPC > /tmp/test.log 2>&1; code=$?
+          grep -E "error|Test Case|Executed" /tmp/test.log | head -80; tail -20 /tmp/test.log
+          exit $code
+        shell: bash {0}
