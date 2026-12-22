@@ -18,7 +18,7 @@ jobs:
         run: |
           git clone -q --branch check-matrices https://github.com/Stognushenko12/Loom.git Loom && cd Loom
           git log -1 --format='%h %s'; swift --version 2>&1 | head -1
-          test "$(git rev-parse HEAD)" = "62ee629e585804f05c9a92d67a5eadfac4e9d151"
+          test "$(git rev-parse HEAD)" = "6bf5c7d8f1997eb3d0dd8679e8546fe3c9c4a8c7"
           swift test --filter LoomTests > /tmp/t.log 2>&1; code=$?
           grep -E 'error:|(PortableSIMDTests|ModelWireTests).*(passed|failed)|Executed' /tmp/t.log
           exit $code
@@ -40,7 +40,7 @@ jobs:
         run: |
           git clone -q --branch check-matrices https://github.com/Stognushenko12/Loom.git Loom && cd Loom
           git log -1 --format='%h %s'; swift --version 2>&1 | head -1; sw_vers
-          test "$(git rev-parse HEAD)" = "62ee629e585804f05c9a92d67a5eadfac4e9d151"
+          test "$(git rev-parse HEAD)" = "6bf5c7d8f1997eb3d0dd8679e8546fe3c9c4a8c7"
           swift test --filter LoomTests > /tmp/t.log 2>&1; code=$?
           grep -E 'error:|(PortableSIMDTests|ModelWireTests).*(passed|failed)|Executed|testMatchesAppleSIMD' /tmp/t.log
           exit $code
