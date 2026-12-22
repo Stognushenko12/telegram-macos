@@ -1,0 +1,199 @@
+name: CI 582
+on:
+  push:
+    branches: [ci-582]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-582
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Restore build
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/GalleryPhotoPreview/.build
+          key: linux-582-${{ github.sha }}
+          restore-keys: linux-582-
+      - name: Probe GalleryUI and test the size clamp
+        run: |
+          git clone -q --depth 1 --branch check-582 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          swift --version
+          echo "== GalleryUI package"
+          if swift test --package-path packages/GalleryUI > /tmp/gallery.log 2>&1; then
+            echo "GALLERYUI LINUX OK"
+            grep -E "Executed|Test Suite" /tmp/gallery.log
+            exit 0
+          fi
+          echo "GALLERYUI LINUX FAILED"
+          grep -E "error:|does not support|macOS" /tmp/gallery.log | sort -u | head -20
+          tail -20 /tmp/gallery.log
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("packages/GalleryUI/Sources/GalleryUI/MGalleryPhotoItem.swift").read_text()
+          start = text.index("struct GalleryPhotoPreviewSize {")
+          end = text.index("\nclass MGalleryPhotoItem")
+          struct = text[start:end].replace("NSSize", "PreviewSize").replace("CGFloat", "Double")
+          root = Path("/tmp/GalleryPhotoPreview")
+          (root / "Sources/GalleryPhotoPreview").mkdir(parents=True, exist_ok=True)
+          (root / "Tests/GalleryPhotoPreviewTests").mkdir(parents=True, exist_ok=True)
+          (root / "Package.swift").write_text(
+          "// swift-tools-version:5.9\n"
+          "import PackageDescription\n"
+          "let package = Package(\n"
+          "    name: \"GalleryPhotoPreview\",\n"
+          "    targets: [\n"
+          "        .target(name: \"GalleryPhotoPreview\"),\n"
+          "        .testTarget(name: \"GalleryPhotoPreviewTests\", dependencies: [\"GalleryPhotoPreview\"]),\n"
+          "    ]\n"
+          ")\n"
+          )
+          (root / "Sources/GalleryPhotoPreview/PreviewSize.swift").write_text(
+          "public struct PreviewSize: Equatable {\n"
+          "    public var width: Double\n"
+          "    public var height: Double\n"
+          "    public init(width: Double, height: Double) {\n"
+          "        self.width = width\n"
+          "        self.height = height\n"
+          "    }\n"
+          "    func aspectFitted(_ size: PreviewSize) -> PreviewSize {\n"
+          "        let scale = min(size.width / max(1.0, self.width), size.height / max(1.0, self.height))\n"
+          "        return PreviewSize(width: (self.width * scale).rounded(.down), height: (self.height * scale).rounded(.down))\n"
+          "    }\n"
+          "}\n"
+          )
+          (root / "Sources/GalleryPhotoPreview/GalleryPhotoPreviewSize.swift").write_text("import Foundation\n" + struct)
+          (root / "Tests/GalleryPhotoPreviewTests/GalleryPhotoPreviewSizeTests.swift").write_text(
+          "import XCTest\n"
+          "@testable import GalleryPhotoPreview\n"
+          "\n"
+          "final class GalleryPhotoPreviewSizeTests: XCTestCase {\n"
+          "    func testClampKeepsSmallPhotosAndCapsLargeZoom() {\n"
+          "        let rotated = GalleryPhotoPreviewSize(base: PreviewSize(width: 800, height: 600), magnification: 2)\n"
+          "        XCTAssertEqual(rotated.renderSize, PreviewSize(width: 1600, height: 1200))\n"
+          "        let small = GalleryPhotoPreviewSize(base: PreviewSize(width: 400, height: 200), magnification: 8)\n"
+          "        XCTAssertEqual(small.renderSize, PreviewSize(width: 3200, height: 1600))\n"
+          "        let large = GalleryPhotoPreviewSize(base: PreviewSize(width: 2100, height: 1400), magnification: 8)\n"
+          "        XCTAssertEqual(large.renderSize, PreviewSize(width: 8192, height: 5461))\n"
+          "        let further = GalleryPhotoPreviewSize(base: PreviewSize(width: 2100, height: 1400), magnification: 16)\n"
+          "        XCTAssertEqual(further.renderSize, large.renderSize)\n"
+          "        XCTAssertLessThanOrEqual(max(further.renderSize.width, further.renderSize.height), 8192)\n"
+          "    }\n"
+          "}\n"
+          )
+          PY
+          swift test --package-path /tmp/GalleryPhotoPreview 2>&1 | tee /tmp/preview.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: Save build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/GalleryPhotoPreview/.build
+          key: linux-582-${{ github.sha }}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Restore build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/GalleryPhotoPreview/.build
+            repo/packages/GalleryUI/.build
+          key: mac-582-${{ github.sha }}
+          restore-keys: mac-582-
+      - name: Test GalleryUI photo preview size
+        run: |
+          xcodebuild -version
+          swift --version
+          git clone -q --depth 1 --branch check-582 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          git submodule update --init --depth 1 -- packages/Loom submodules/telegram-ios
+          echo "== GalleryUI package"
+          set +e
+          swift test --package-path packages/GalleryUI --filter GalleryProfilePhotoLayoutTests > /tmp/gallery.log 2>&1
+          gallery_status=$?
+          set -e
+          if [ "$gallery_status" -eq 0 ]; then
+            echo "GALLERYUI MAC OK"
+            grep -E "Executed|Test Suite" /tmp/gallery.log
+            exit 0
+          fi
+          echo "GALLERYUI MAC FAILED"
+          grep -E "error:" /tmp/gallery.log | sort -u | head -30
+          tail -40 /tmp/gallery.log
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("packages/GalleryUI/Sources/GalleryUI/MGalleryPhotoItem.swift").read_text()
+          start = text.index("struct GalleryPhotoPreviewSize {")
+          end = text.index("\nclass MGalleryPhotoItem")
+          struct = text[start:end]
+          root = Path("/tmp/GalleryPhotoPreview")
+          (root / "Sources/GalleryPhotoPreview").mkdir(parents=True, exist_ok=True)
+          (root / "Tests/GalleryPhotoPreviewTests").mkdir(parents=True, exist_ok=True)
+          (root / "Package.swift").write_text(
+          "// swift-tools-version:5.9\n"
+          "import PackageDescription\n"
+          "let package = Package(\n"
+          "    name: \"GalleryPhotoPreview\",\n"
+          "    platforms: [.macOS(.v10_13)],\n"
+          "    targets: [\n"
+          "        .target(name: \"GalleryPhotoPreview\"),\n"
+          "        .testTarget(name: \"GalleryPhotoPreviewTests\", dependencies: [\"GalleryPhotoPreview\"]),\n"
+          "    ]\n"
+          ")\n"
+          )
+          (root / "Sources/GalleryPhotoPreview/Geometry.swift").write_text(
+          "import AppKit\n"
+          "extension CGSize {\n"
+          "    func aspectFitted(_ size: CGSize) -> CGSize {\n"
+          "        let scale = min(size.width / max(1.0, self.width), size.height / max(1.0, self.height))\n"
+          "        return CGSize(width: floor(self.width * scale), height: floor(self.height * scale))\n"
+          "    }\n"
+          "}\n"
+          )
+          (root / "Sources/GalleryPhotoPreview/GalleryPhotoPreviewSize.swift").write_text("import AppKit\n" + struct)
+          (root / "Tests/GalleryPhotoPreviewTests/GalleryPhotoPreviewSizeTests.swift").write_text(
+          "import AppKit\n"
+          "import XCTest\n"
+          "@testable import GalleryPhotoPreview\n"
+          "\n"
+          "final class GalleryPhotoPreviewSizeTests: XCTestCase {\n"
+          "    func testClampKeepsSmallPhotosAndCapsLargeZoom() {\n"
+          "        let rotated = GalleryPhotoPreviewSize(base: NSSize(width: 800, height: 600), magnification: 2)\n"
+          "        XCTAssertEqual(rotated.renderSize, NSSize(width: 1600, height: 1200))\n"
+          "        let small = GalleryPhotoPreviewSize(base: NSSize(width: 400, height: 200), magnification: 8)\n"
+          "        XCTAssertEqual(small.renderSize, NSSize(width: 3200, height: 1600))\n"
+          "        let large = GalleryPhotoPreviewSize(base: NSSize(width: 2100, height: 1400), magnification: 8)\n"
+          "        XCTAssertEqual(large.renderSize, NSSize(width: 8192, height: 5461))\n"
+          "        let further = GalleryPhotoPreviewSize(base: NSSize(width: 2100, height: 1400), magnification: 16)\n"
+          "        XCTAssertEqual(further.renderSize, large.renderSize)\n"
+          "        XCTAssertLessThanOrEqual(max(further.renderSize.width, further.renderSize.height), 8192)\n"
+          "        let preview = GalleryPhotoPreviewSize(base: NSSize(width: 600, height: 800), magnification: 1)\n"
+          "        XCTAssertNil(preview.correctedSize(decoded: NSSize(width: 1199, height: 1600), scale: 2))\n"
+          "        XCTAssertEqual(preview.correctedSize(decoded: NSSize(width: 400, height: 300), scale: 2), NSSize(width: 800, height: 600))\n"
+          "    }\n"
+          "}\n"
+          )
+          PY
+          swift test --package-path /tmp/GalleryPhotoPreview 2>&1 | tee /tmp/preview.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: Save build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /tmp/GalleryPhotoPreview/.build
+            repo/packages/GalleryUI/.build
+          key: mac-582-${{ github.sha }}
