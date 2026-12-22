@@ -168,3 +168,56 @@ jobs:
           grep -E "error:|Executed|LeakSanitizer|SUMMARY:|Suppressions used" /tmp/a.log | sort -u
           awk '/LeakSanitizer|Direct leak|Indirect leak|SUMMARY:|#[0-9]+ 0x|leak of /' /tmp/a.log
           exit $code
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Codecs
+        run: |
+          set -e
+          xcodebuild -version
+          swift --version
+          brew install nasm pkg-config libvpx opus dav1d ffmpeg
+      - name: Vendored FFmpeg
+        run: |
+          set -e
+          git clone -q --filter=blob:none --no-checkout --depth 1 https://github.com/TelegramMessenger/Telegram-iOS /tmp/ios
+          cd /tmp/ios
+          git fetch -q --depth 1 --filter=blob:none origin $IOS
+          git sparse-checkout set submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4
+          git checkout -q $IOS
+          mkdir /tmp/b && cd /tmp/b
+          export PKG_CONFIG_PATH="$(brew --prefix libvpx)/lib/pkgconfig:$(brew --prefix opus)/lib/pkgconfig:$(brew --prefix dav1d)/lib/pkgconfig"
+          /tmp/ios/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4/configure --prefix="$GITHUB_WORKSPACE/ffmpeg" --disable-programs --disable-doc --enable-pic --disable-all --disable-everything --disable-debug \
+            --enable-avcodec --enable-swresample --enable-avformat --enable-libopus --enable-libvpx --enable-libdav1d --enable-videotoolbox --enable-audiotoolbox \
+            --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,av1_videotoolbox \
+            --enable-bsf=aac_adtstoasc,vp9_superframe,h264_mp4toannexb \
+            --enable-decoder=mjpeg,mjpegb,prores,mpeg4,h264,libvpx_vp9,hevc,libopus,mp3,aac,flac,alac_at,pcm_s16le,pcm_s24le,pcm_f32le,gsm_ms_at,vorbis,libdav1d \
+            --enable-demuxer=aac,mov,m4v,mp3,ogg,libopus,flac,wav,aiff,matroska,mpegts \
+            --enable-parser=aac,h264,mp3,libopus --enable-protocol=file \
+            --extra-cflags="-DCONFIG_SAFE_BITSTREAM_READER=1 -mmacosx-version-min=10.13 -I$(brew --prefix libvpx)/include -I$(brew --prefix opus)/include/opus -I$(brew --prefix dav1d)/include" \
+            --extra-ldflags="-mmacosx-version-min=10.13 -L$(brew --prefix libvpx)/lib -L$(brew --prefix opus)/lib -L$(brew --prefix dav1d)/lib" > /tmp/configure.log 2>&1 || { tail -40 /tmp/configure.log; exit 1; }
+          make -j4 install > /tmp/make.log 2>&1 || { grep -i error /tmp/make.log | head; tail -20 /tmp/make.log; exit 1; }
+      - name: Test
+        run: |
+          set -e
+          git clone -q --depth 1 --branch check-767 https://github.com/Stognushenko12/telegram-macos.git repo
+          mkdir -p repo/core-xprojects/FFmpeg/build repo/core-xprojects/libvpx/build/libvpx/lib repo/core-xprojects/libopus/build/libopus/lib repo/core-xprojects/dav1d/build/dav1d/lib
+          ln -s "$GITHUB_WORKSPACE/ffmpeg" repo/core-xprojects/FFmpeg/build/ffmpeg
+          cp "$(brew --prefix libvpx)/lib/"libvpx* repo/core-xprojects/libvpx/build/libvpx/lib/
+          cp "$(brew --prefix opus)/lib/"libopus* repo/core-xprojects/libopus/build/libopus/lib/
+          cp "$(brew --prefix dav1d)/lib/"libdav1d* repo/core-xprojects/dav1d/build/dav1d/lib/
+          mkdir -p repo/tools/tests/video-playback/fixtures
+          ffmpeg -y -v error -f lavfi -i testsrc=size=16x16:rate=10:duration=3 -f lavfi -i sine=frequency=440:duration=3 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest repo/tools/tests/video-playback/fixtures/h264.mp4
+          ffmpeg -y -v error -f lavfi -i testsrc=size=16x16:rate=10:duration=3 -f lavfi -i sine=frequency=440:duration=3 -c:v libx265 -pix_fmt yuv420p -c:a aac -shortest repo/tools/tests/video-playback/fixtures/hevc.mp4
+          echo "== session tests"
+          set +e
+          swift test --package-path repo/packages/MediaDecodeXPC --filter MediaDecodeSessionTests > /tmp/s.log 2>&1; scode=$?
+          grep -E "error:|Executed|' (failed|passed|skipped)" /tmp/s.log | sort -u | cut -c1-300 | head -80
+          [ $scode = 0 ] || { tail -40 /tmp/s.log | cut -c1-400; exit $scode; }
+          echo "== package tests"
+          swift test --package-path repo/packages/MediaDecodeXPC > /tmp/p.log 2>&1; pcode=$?
+          grep -E "error:|Executed|' (failed|passed|skipped)|XCTSkip" /tmp/p.log | sort -u | cut -c1-300 | head -120
+          [ $pcode = 0 ] || { tail -50 /tmp/p.log | cut -c1-400; exit $pcode; }
+        shell: bash {0}
