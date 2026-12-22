@@ -48,6 +48,7 @@ jobs:
         run: |
           set -e
           git clone -q --depth 1 --branch check-767 https://github.com/Stognushenko12/telegram-macos.git repo
+          git -C repo rev-parse HEAD
           mkdir -p repo/core-xprojects/FFmpeg/build && ln -s /opt/ffmpeg repo/core-xprojects/FFmpeg/build/ffmpeg
           cd repo/packages/MediaDecodeXPC
           grep -oE 'forbiddenIVF = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/f.ivf
@@ -229,6 +230,7 @@ jobs:
           set -e
           PREFIX="$GITHUB_WORKSPACE/deps"
           git clone -q --depth 1 --branch check-767 https://github.com/Stognushenko12/telegram-macos.git repo
+          git -C repo rev-parse HEAD
           mkdir -p repo/core-xprojects/FFmpeg/build repo/core-xprojects/libvpx/build/libvpx/lib repo/core-xprojects/libopus/build/libopus/lib repo/core-xprojects/dav1d/build/dav1d/lib
           ln -s "$GITHUB_WORKSPACE/ffmpeg" repo/core-xprojects/FFmpeg/build/ffmpeg
           cp "$PREFIX/lib/"libvpx* repo/core-xprojects/libvpx/build/libvpx/lib/
