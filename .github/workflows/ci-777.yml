@@ -5,38 +5,30 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ["swift:6.4.4-noble", "swift:6.2.3-noble"]
-    container: ${{ matrix.image }}
-    steps:
-      - name: Portable tests
-        run: |
-          git clone -q --branch check-matrices https://github.com/Stognushenko12/Loom.git Loom && cd Loom
-          git log -1 --format='%h %s'; swift --version 2>&1 | head -1
-          swift build --target LoomModelPayload 2>&1 | tail -3
-          swift test --filter LoomTests > /tmp/t.log 2>&1; code=$?
-          grep -E 'error:|PortableSIMDTests.*(passed|failed)|ModelWireTests.*(passed|failed)|Executed' /tmp/t.log | tail -50
-          exit $code
-        shell: bash {0}
-  windows:
-    runs-on: windows-latest
+  mac:
+    runs-on: macos-26-intel
     timeout-minutes: 60
+    env:
+      LOOM_SWIFTPM_NATIVE: 1
     steps:
-      - uses: compnerd/gha-setup-swift@main
-        with:
-          swift-version: swift-6.2.3-release
-          swift-build: 6.2.3-RELEASE
-      - name: Portable tests
-        shell: bash
+      - name: Swift 6.4.4
         run: |
-          git clone -q --branch check-matrices https://github.com/Stognushenko12/Loom.git Loom && cd Loom
-          swift --version 2>&1 | head -1
-          code=0
-          MSYS2_ARG_CONV_EXCL=/STACK: swift test -Xlinker /STACK:8388608 --filter 'PortableSIMDTests|ModelWireTests' > t.log 2>&1 || code=$?
-          grep -E 'error:|(passed|failed)|Executed' t.log | tail -40
-          exit $code
+          curl -fsSL -o "$RUNNER_TEMP/swift.pkg" https://download.swift.org/swift-6.4.4-release/xcode/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-osx.pkg
+          installer -pkg "$RUNNER_TEMP/swift.pkg" -target CurrentUserHomeDirectory
+          rm "$RUNNER_TEMP/swift.pkg"
+          id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$HOME/Library/Developer/Toolchains/swift-6.4.4-RELEASE.xctoolchain/Info.plist")"
+          echo "TOOLCHAINS=$id" >> "$GITHUB_ENV"
+          git clone -q --branch check-matrices https://github.com/Stognushenko12/Loom.git Loom; git -C Loom log -1 --format='%h %s'; sw_vers
+      - name: Portable graph, compared with Apple simd
+        run: |
+          cd Loom; swift --version 2>&1 | head -1
+          LOOM_PORTABLE=1 swift test --scratch-path "$RUNNER_TEMP/portable" --filter 'PortableSIMDTests|ModelWireTests' > /tmp/a.log 2>&1; code=$?
+          grep -E 'error:|(passed|failed) \(|Executed' /tmp/a.log | tail -30; exit $code
+        shell: bash {0}
+      - name: Full Apple graph, glTF tests
+        if: always()
+        run: |
+          cd Loom
+          swift test --filter 'LoomGLTFTests|PortableSIMDTests|ModelWireTests' > /tmp/b.log 2>&1; code=$?
+          grep -E 'error:|(passed|failed) \(|Executed' /tmp/b.log | tail -60; exit $code
+        shell: bash {0}
