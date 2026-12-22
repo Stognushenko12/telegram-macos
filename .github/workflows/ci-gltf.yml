@@ -18,18 +18,8 @@ jobs:
         run: |
           git clone -q --branch check-gltf https://github.com/Stognushenko12/Loom.git Loom && cd Loom
           git log -1 --format='%h %s'; swift --version 2>&1 | head -1
+          test "$(git rev-parse HEAD)" = "0268b23ae2fa9a1c589a8bf73d64110f79d78120"
           echo '== check-gltf alone'
-          swift build --target LoomGLTF > /tmp/alone.log 2>&1; echo ALONE:$?
-          grep -E 'error:' /tmp/alone.log | head -8
-          git fetch -q origin check-matrices
-          git -c user.email=ci@local -c user.name=ci merge --no-edit FETCH_HEAD || true
-          git checkout --theirs Package.swift
-          git add Package.swift
-          sed -i 's/"LoomModelPayload", "LoomTiledImport"/"LoomModelPayload", "LoomGLTF", "LoomTiledImport"/' Package.swift
-          git diff --name-only --diff-filter=U | grep . && exit 1 || true
-          grep -q '"LoomGLTF"' Package.swift
-          echo '== check-gltf with check-matrices'
-          git log -1 --format='%h %s'
           swift build --target LoomGLTF > /tmp/b.log 2>&1; code=$?
           grep -E 'error:|Compiling LoomGLTF|Build complete' /tmp/b.log | tail -40
           if [ $code -ne 0 ]; then exit $code; fi
@@ -79,6 +69,7 @@ jobs:
           id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$HOME/Library/Developer/Toolchains/swift-6.4.4-RELEASE.xctoolchain/Info.plist")"
           echo "TOOLCHAINS=$id" >> "$GITHUB_ENV"
           git clone -q --branch check-gltf https://github.com/Stognushenko12/Loom.git Loom; git -C Loom log -1 --format='%h %s'; sw_vers
+          test "$(git -C Loom rev-parse HEAD)" = "0268b23ae2fa9a1c589a8bf73d64110f79d78120"
       - name: glTF tests
         run: |
           cd Loom
