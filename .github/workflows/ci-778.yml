@@ -36,7 +36,7 @@ jobs:
       - name: Real recognizer behind the portable streams
         run: |
           set -e
-          apt-get update -qq && apt-get install -y -qq curl espeak-ng sox python3 >/dev/null
+          apt-get update -qq && apt-get install -y -qq curl python3 >/dev/null
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1
           git clone -q --depth 1 --branch check-778 https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo
@@ -50,7 +50,15 @@ jobs:
           cp submodules/tinyasr/target/release/libtinyasr.a core-xprojects/tinyasr/build/
           gunzip -c submodules/tinyasr/models/en-ru-uk.tzf.gz > /tmp/asr
           gunzip -c submodules/tinyasr/models/silero_vad.onnx.gz > /tmp/vad
-          espeak-ng -v en-us -s 140 "Good morning. The weather is very nice today, and we are going to the park." --stdout | sox -t wav - -r 16000 -c 1 -e float -b 32 -t raw /tmp/pcm
+          curl -sSfL -o /tmp/jfk.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.7.4/samples/jfk.wav
+          python3 - <<'P'
+          import array, wave
+          w = wave.open('/tmp/jfk.wav')
+          assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
+          s = array.array('h', w.readframes(w.getnframes()))
+          array.array('f', [v / 32768 for v in s] + [0.0] * 32000).tofile(open('/tmp/pcm', 'wb'))
+          print('samples', len(s))
+          P
           cd packages/LiveCaptions
           mkdir -p Tests/NativeProbeTests
           python3 - <<'P'
@@ -98,7 +106,16 @@ jobs:
                       wait(for: [closed], timeout: 120)
                       XCTAssertEqual(received, expected)
                   }
-                  print(String(decoding: expected.filter { String(decoding: $0, as: UTF8.self).contains("commit") }.last ?? Data(), as: UTF8.self).prefix(600))
+                  let events = try expected.filter { !$0.isEmpty }.flatMap { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [[String: Any]]) }
+                  var text = ""
+                  for event in events where event["type"] as? String == "commit" {
+                      for word in event["words"] as? [[String: Any]] ?? [] {
+                          if !text.isEmpty, word["join"] as? Bool != true { text += " " }
+                          text += word["text"] as? String ?? ""
+                      }
+                  }
+                  print("replies", expected.count, "events", events.count, "text:", text)
+                  XCTAssertTrue(text.lowercased().contains("country"))
               }
           }
           ''')
