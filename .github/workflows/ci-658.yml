@@ -24,8 +24,8 @@ jobs:
           git log -1 --format='%H %s'
           git submodule update --init --depth 1 -- packages/Loom
           echo "=== loomc"
-          if swift build --package-path packages/Loom --product loomc > /tmp/loomc.log 2>&1; then
-            bin="$(swift build --package-path packages/Loom --product loomc --show-bin-path)/loomc"
+          if swift build --package-path packages/LoomTelegramCLI --product loomc-telegram > /tmp/loomc.log 2>&1; then
+            bin="$(swift build --package-path packages/LoomTelegramCLI --product loomc-telegram --show-bin-path)/loomc-telegram"
             echo "loomc built: $bin"
             "$bin" test packages/PeerModerationUI/Sources/PeerModerationUI/Loom/report.complicated.test.loom
           else
