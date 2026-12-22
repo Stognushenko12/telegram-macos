@@ -1,0 +1,23 @@
+name: CI 633
+on:
+  push:
+    branches: [ci-633]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test UniqueGiftRenderer and compare with the renderer before the layer description
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          cd packages/UniqueGiftRenderer
+          swift test 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E 'Test Case|Test Suite|Executed|error:|different |missing |category |compared |failed' || true
+          exit "${PIPESTATUS[0]}"
+        shell: bash
