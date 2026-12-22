@@ -1,0 +1,79 @@
+name: Portal capture
+on:
+  push:
+    branches: [portal-capture]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Desktop
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox xdotool dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk python3-gi gir1.2-glib-2.0 imagemagick x11-utils >/dev/null
+          dpkg-query -W xdg-desktop-portal xdg-desktop-portal-gtk
+      - name: Capture
+        run: |
+          mkdir -p "$HOME/portal/Папка с файлами" out
+          cd "$HOME/portal"; echo a > "a b.txt"; echo b > "Отчёт №1.txt"; echo c > "c#1%.txt"; cd - >/dev/null
+          cat > capture.py <<'PY'
+          import json, os, subprocess, sys, time
+          import gi
+          from gi.repository import Gio, GLib
+          home = os.path.expanduser("~/portal")
+          bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+          sender = bus.get_unique_name()[1:].replace(".", "_")
+          path = b"/org/freedesktop/portal/desktop"
+          portal = lambda method, args: bus.call_sync("org.freedesktop.portal.Desktop", path.decode(), *method, args, None, 0, 15000)
+          version = portal(("org.freedesktop.DBus.Properties", "Get"), GLib.Variant("(ss)", ("org.freedesktop.portal.FileChooser", "version"))).unpack()[0]
+          print("VERSION", version, flush=True)
+          def shot(name): subprocess.run(["import", "-window", "root", f"out/{name}.png"])
+          def keys(*items):
+              for item in items:
+                  if item.startswith("text:"): subprocess.run(["xdotool", "type", "--delay", "40", item[5:]])
+                  elif item == "wait": time.sleep(1.5)
+                  else: subprocess.run(["xdotool", "key", item])
+                  time.sleep(0.4)
+          def run(name, method, options, act):
+              token = "tg_" + name
+              handle = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+              got, loop = [], GLib.MainLoop()
+              def response(_, __, where, ___, ____, body):
+                  got.append(body); loop.quit()
+              sub = bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", handle, None, 0, response)
+              options = dict(options, handle_token=GLib.Variant("s", token))
+              args = GLib.Variant("(ssa{sv})", ("", "Title " + name, options))
+              returned = portal(("org.freedesktop.portal.FileChooser", method), args).unpack()[0]
+              def later():
+                  shot(name); act(handle); shot(name + "-after"); return False
+              GLib.timeout_add(3500, later); GLib.timeout_add(25000, loop.quit); loop.run()
+              bus.signal_unsubscribe(sub)
+              print(json.dumps({"name": name, "method": method, "request": args.print_(True), "handle_matches": returned == handle, "response": got[0].print_(True) if got else None}, ensure_ascii=False), flush=True)
+          folder = GLib.Variant("ay", home.encode() + b"\0")
+          flag = lambda v: GLib.Variant("b", v)
+          filters = GLib.Variant("a(sa(us))", [("*.txt", [(0, "*.[tT][xX][tT]")])])
+          close = lambda handle: bus.call_sync("org.freedesktop.portal.Desktop", handle, "org.freedesktop.portal.Request", "Close", None, None, 0, 5000)
+          run("open_dismiss", "OpenFile", {"modal": flag(True), "current_folder": folder}, lambda h: keys("Escape"))
+          run("open_unicode", "OpenFile", {"current_folder": folder, "filters": filters}, lambda h: keys("ctrl+l", "ctrl+a", f"text:{home}/a b.txt", "wait", "Return", "wait", "Return"))
+          run("open_multiple", "OpenFile", {"multiple": flag(True), "current_folder": folder, "filters": filters}, lambda h: keys("Tab", "wait", "ctrl+a", "wait", "Return", "wait"))
+          run("open_folder", "OpenFile", {"directory": flag(True), "current_folder": folder}, lambda h: keys("Return", "wait", "Return"))
+          run("save", "SaveFile", {"current_name": GLib.Variant("s", "Отчёт 2.txt"), "current_folder": folder, "filters": filters}, lambda h: keys("Return", "wait"))
+          run("open_closed", "OpenFile", {"current_folder": folder}, close)
+          PY
+          cat > session.sh <<'SH'
+          openbox & sleep 1
+          export XDG_CURRENT_DESKTOP=GNOME GTK_USE_PORTAL=0
+          dbus-update-activation-environment --all
+          python3 capture.py; code=$?
+          exit $code
+          SH
+          export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$HOME/.config/xdg-desktop-portal"; printf '[preferred]\ndefault=gtk\n' > "$HOME/.config/xdg-desktop-portal/portals.conf"
+          LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- bash session.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: out }
