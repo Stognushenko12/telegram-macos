@@ -5,6 +5,27 @@ on:
 permissions:
   contents: read
 jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      LOOM_SWIFTPM_NATIVE: 1
+    steps:
+      - name: Swift 6.4.4
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/swift.pkg" https://download.swift.org/swift-6.4.4-release/xcode/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-osx.pkg
+          installer -pkg "$RUNNER_TEMP/swift.pkg" -target CurrentUserHomeDirectory
+          rm "$RUNNER_TEMP/swift.pkg"
+          id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$HOME/Library/Developer/Toolchains/swift-6.4.4-RELEASE.xctoolchain/Info.plist")"
+          echo "TOOLCHAINS=$id" >> "$GITHUB_ENV"
+          git clone -q --branch check-matrices https://github.com/Stognushenko12/Loom.git Loom; git -C Loom log -1 --format='%h %s'; sw_vers
+      - name: Full Apple graph, glTF tests
+        run: |
+          cd Loom
+          swift test --filter 'LoomGLTFTests|PortableSIMDTests|ModelWireTests' > /tmp/b.log 2>&1; code=$?
+          grep -E 'error:|(PortableSIMDTests|ModelWireTests|GLTFImportTests).*(passed|failed)|testMatchesAppleSIMD|Executed' /tmp/b.log
+          exit $code
+        shell: bash {0}
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 30
