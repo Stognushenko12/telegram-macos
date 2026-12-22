@@ -21,8 +21,9 @@ jobs:
           echo "WHOLE PACKAGE FAILED"; grep -E 'error' /tmp/full.log | sort -u | head -15
           echo "== trimmed"
           # The rest of PlatformServices needs CoreGraphics until task 182 lands.
-          find Sources/PlatformServices -name '*.swift' ! -name PlatformFilePanels.swift -delete
-          sed -i '/^import CoreGraphics$/d' Sources/PlatformServices/PlatformFilePanels.swift
+          find Sources/PlatformServices -name '*.swift' ! -name PlatformFilePanels.swift ! -name PlatformNotifications.swift -delete
+          sed -i '/^import CoreGraphics$/d' Sources/PlatformServices/*.swift
+          echo 'public final class CGImage {}' > Sources/PlatformServices/ImageStandIn.swift
           { echo 'import Foundation'; git show HEAD:./Sources/PlatformServices/Platform.swift | awk '/^public protocol PlatformObservation/{on=1} on'; } > Sources/PlatformServices/Observation.swift
           cat Sources/PlatformServices/Observation.swift
           echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
