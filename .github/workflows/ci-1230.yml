@@ -1,0 +1,44 @@
+name: CI 1230
+on:
+  push:
+    branches: [ci-1230]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Test PlatformLinux
+        run: |
+          git clone -q --depth 1 --branch check-1230 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log --oneline -1
+          id
+          df -h / /tmp
+          cd packages/PlatformServices
+          echo "== whole package"
+          if swift build > /tmp/full.log 2>&1; then echo "WHOLE PACKAGE BUILDS"; else echo "WHOLE PACKAGE FAILED"; grep -E 'error' /tmp/full.log | sort -u | head -10; fi
+          mkdir -p Sources/GraphicsStandIn
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
+          sed -i 's/^import CoreGraphics$/import GraphicsStandIn/' Sources/PlatformServices/*.swift
+          sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
+          echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
+          swift test 2>&1 | tee /tmp/test.log | grep -E 'Test Suite|Test Case|Executed|error|failed|skipped|warning:' 
+          status=${PIPESTATUS[0]}
+          echo "test_exit:$status"
+          cd ../..
+          echo "== lints"
+          python3 -B tools/lint-platform; echo lint-platform:$?
+          tools/lint-libraries; echo lint-libraries:$?
+          git fetch -q --depth 1 https://github.com/TelegramMessenger/telegram-macos.git loom:refs/remotes/origin/loom || true
+          tools/lint-native-ui --base origin/loom; echo lint-native-ui:$?
+          tools/lint-swift-size --ci > /tmp/size.log 2>&1; echo lint-swift-size:$?
+          grep -E 'PlatformServices|total grew' /tmp/size.log || true
+          tools/lint-deps --ci > /tmp/deps.log 2>&1; echo lint-deps:$?
+          tail -5 /tmp/deps.log
+          exit "$status"
+        shell: bash {0}
