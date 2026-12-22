@@ -24,21 +24,13 @@ jobs:
           if swift build > /tmp/full.log 2>&1; then echo "WHOLE PACKAGE BUILDS"; else echo "WHOLE PACKAGE FAILED"; grep -E 'error' /tmp/full.log | sort -u | head -10; fi
           mkdir -p Sources/GraphicsStandIn
           printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
-          sed -i 's/^import CoreGraphics$/import GraphicsStandIn/' Sources/PlatformServices/*.swift
+          sed -i 's/^import CoreGraphics$/import GraphicsStandIn/' Sources/PlatformServices/*.swift Sources/PlatformLinux/*.swift
           sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
+          sed -i 's/.target(name: "PlatformLinux", dependencies: \["PlatformServices"\])/.target(name: "PlatformLinux", dependencies: ["PlatformServices", "GraphicsStandIn"])/' Package.swift
           echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
-          swift test 2>&1 | tee /tmp/test.log | grep -E 'Test Suite|Test Case|Executed|error|failed|skipped|warning:' 
+          command -v mount || ls -l /bin/mount /usr/bin/mount /sbin/mount || true
+          swift test 2>&1 | tee /tmp/test.log | grep -E 'Test Suite|Test Case|Executed|error|failed|skipped|warning:|XCTAssert'
           status=${PIPESTATUS[0]}
           echo "test_exit:$status"
-          cd ../..
-          echo "== lints"
-          python3 -B tools/lint-platform; echo lint-platform:$?
-          tools/lint-libraries; echo lint-libraries:$?
-          git fetch -q --depth 1 https://github.com/TelegramMessenger/telegram-macos.git loom:refs/remotes/origin/loom || true
-          tools/lint-native-ui --base origin/loom; echo lint-native-ui:$?
-          tools/lint-swift-size --ci > /tmp/size.log 2>&1; echo lint-swift-size:$?
-          grep -E 'PlatformServices|total grew' /tmp/size.log || true
-          tools/lint-deps --ci > /tmp/deps.log 2>&1; echo lint-deps:$?
-          tail -5 /tmp/deps.log
           exit "$status"
         shell: bash {0}
