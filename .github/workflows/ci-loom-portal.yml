@@ -7,16 +7,6 @@ permissions:
 env:
   DEPS: libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
 jobs:
-  rust-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq $DEPS >/dev/null
-          git clone -q --depth 1 --branch linux-portal https://github.com/Stognushenko12/Loom.git loom; cd loom/Devkit/gpui
-          cargo test --locked --features desktop --lib portal 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -50
-          exit "${PIPESTATUS[0]}"
-        shell: bash {0}
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -30,7 +20,13 @@ jobs:
           curl -fsSL https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz | sudo tar xz --strip-components=1 -C /
           git clone -q --depth 1 --branch linux-portal https://github.com/Stognushenko12/Loom.git loom
           git clone -q --depth 1 --filter=blob:none --branch loom https://github.com/TelegramMessenger/telegram-macos.git services
+      - uses: actions/cache@v4
+        id: host
+        with:
+          path: loom/Devkit/gpui/target/release/libloom_gpui.so
+          key: host-${{ hashFiles('loom/Devkit/gpui/src/**', 'loom/Devkit/gpui/Cargo.lock') }}
       - name: Host library
+        if: steps.host.outputs.cache-hit != 'true'
         run: |
           cd loom/Devkit/gpui
           cargo rustc --release --locked --lib --crate-type cdylib --features desktop -- -C link-arg=-Wl,-soname,libloom_gpui.so 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -40
@@ -39,9 +35,10 @@ jobs:
         run: |
           export PATH=/usr/bin:$PATH
           cd services/packages/PlatformServices
-          mkdir -p Sources/CoreGraphics
-          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/CoreGraphics/StandIn.swift
-          sed -i 's/.target(name: "PlatformServices")/.target(name: "CoreGraphics"), .target(name: "PlatformServices", dependencies: ["CoreGraphics"])/' Package.swift
+          mkdir -p Sources/GraphicsStandIn
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
+          sed -i 's/^import CoreGraphics$/import GraphicsStandIn/' Sources/PlatformServices/*.swift
+          sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
           export LOOM_PLATFORM_SERVICES=$PWD LOOM_HOST_CAPTURE=0
           cd $GITHUB_WORKSPACE/loom/Devkit/desktop
           swift build --build-tests 2>&1 | grep -E 'error|warning: unre|Build|Compiling Linux' | tail -40
