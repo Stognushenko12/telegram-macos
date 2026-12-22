@@ -51,9 +51,9 @@ jobs:
           for f in /tmp/f.ivf /tmp/f.webm; do echo "stock ffmpeg reads $f: $(ffmpeg -v error -i $f -f rawvideo - | wc -c) bytes"; done
           printf '%s\n' 'let portable = ["MediaDecodeValidation", "MediaDecodeSession", "MediaDecodeSessionTests"]' 'package.targets.removeAll { !portable.contains($0.name) }' 'package.products = []' 'package.dependencies = []' >> Package.swift
           set +e
-          swift test > /tmp/t.log 2>&1; code=$?
-          grep -E "error:|warning:.*MediaDecode|Executed|' (failed|passed)|undefined" /tmp/t.log | sort -u | head -60; tail -5 /tmp/t.log
-          [ $code = 0 ] || { tail -40 /tmp/t.log; exit $code; }
+          swift test -Xlinker -Bsymbolic > /tmp/t.log 2>&1; code=$?
+          grep -E "error:|warning:.*MediaDecode|Executed|' (failed|passed)|undefined" /tmp/t.log | sort -u | cut -c1-300 | head -60
+          [ $code = 0 ] || { tail -30 /tmp/t.log | cut -c1-400; exit $code; }
           echo "== address sanitizer"
-          ASAN_OPTIONS=detect_leaks=1 swift test --sanitize=address --scratch-path /tmp/asan > /tmp/a.log 2>&1; code=$?
+          ASAN_OPTIONS=detect_leaks=1 swift test -Xlinker -Bsymbolic --sanitize=address --scratch-path /tmp/asan > /tmp/a.log 2>&1; code=$?
           grep -E "error:|Executed|ERROR|SUMMARY" /tmp/a.log | sort -u | head; exit $code
