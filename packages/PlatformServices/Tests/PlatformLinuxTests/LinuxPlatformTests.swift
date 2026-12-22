@@ -17,7 +17,8 @@ final class LinuxPlatformTests: XCTestCase {
         let previous = Platform.current
         defer { Platform.install(previous) }
         let connection = try DBusConnection()
-        Platform.install(LinuxPlatform(base: previous, filePanels: PortalFilePanels(bus: SessionPortalBus(connection))))
+        Platform.install(LinuxPlatform(base: previous, filePanels: PortalFilePanels(bus: SessionPortalBus(connection)),
+                                       notifications: previous.notifications))
         let panels = Platform.current.filePanels
         let text = ["txt"]
 
@@ -62,15 +63,82 @@ final class LinuxPlatformTests: XCTestCase {
         try check("service-loss", "failed", names, { panels.open(PlatformOpenPanelRequest(directoryURL: folder), host: .modal, completion: $0) })
         XCTAssertEqual(connection.observationCount, 0)
     }
+
+    /// Needs a desktop session with dunst. NOTIFICATION_SMOKE names a program that clicks the alert or restarts the server.
+    func testNotificationsInADesktopSession() throws {
+        guard let driver = ProcessInfo.processInfo.environment["NOTIFICATION_SMOKE"] else { throw XCTSkip("NOTIFICATION_SMOKE is not set") }
+        let previous = Platform.current
+        defer { Platform.install(previous) }
+        let connection = try DBusConnection()
+        Platform.install(LinuxPlatform(base: previous, filePanels: previous.filePanels,
+                                       notifications: DesktopNotificationCenter(bus: SessionNotificationBus(connection))))
+        let center = Platform.current.notifications
+        let delegate = NotificationLog()
+        center.delegate = delegate
+
+        func drive(_ step: String) throws -> String {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: driver)
+            process.arguments = [step]
+            process.standardOutput = output
+            try process.run()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func post(_ identifier: String, _ title: String) {
+            let posted = expectation(description: title)
+            center.post(PlatformNotificationRequest(identifier: identifier, title: title, body: "1 < 2 & 3", userInfo: ["accountId": Int64(1)])) { error in
+                XCTAssertNil(error)
+                posted.fulfill()
+            }
+            wait(for: [posted], timeout: 20)
+        }
+        func check(_ step: String, shown: String, delivered: [String], log: [String]) throws {
+            let count = try drive("count-" + step)
+            var identifiers: [String] = []
+            let listed = expectation(description: step)
+            center.delivered {
+                identifiers = $0.map(\.identifier)
+                listed.fulfill()
+            }
+            wait(for: [listed], timeout: 10)
+            print("notification smoke: \(step): shown \(count), delivered \(identifiers), events \(delegate.log)")
+            XCTAssertEqual(count, shown, step)
+            XCTAssertEqual(identifiers, delivered, step)
+            XCTAssertEqual(delegate.log, log, step)
+            delegate.log = []
+        }
+
+        post("m1", "Первое")
+        try check("post", shown: "1", delivered: ["m1"], log: ["delivered m1"])
+        post("m1", "Второе")
+        try check("replace", shown: "1", delivered: ["m1"], log: ["delivered m1"])
+        let opened = expectation(description: "opened")
+        delegate.onResponse = { opened.fulfill() }
+        _ = try drive("click")
+        wait(for: [opened], timeout: 10)
+        try check("click", shown: "0", delivered: [], log: ["opened m1"])
+        post("m2", "Третье")
+        center.removeDelivered(identifiers: ["m2"])
+        try check("clear", shown: "0", delivered: [], log: ["delivered m2"])
+        post("m3", "Четвёртое")
+        _ = try drive("restart")
+        try check("restart", shown: "0", delivered: [], log: ["delivered m3"])
+        post("m4", "Пятое")
+        try check("post-after-restart", shown: "1", delivered: ["m4"], log: ["delivered m4"])
+    }
     #endif
 
-    func testOnlyTheFilePanelsAreReplaced() {
+    func testOnlyTheLinuxProvidersAreReplaced() {
         let base = Platform.current
         let panels = Panels()
-        let platform = LinuxPlatform(base: base, filePanels: panels)
+        let notifications = DesktopNotificationCenter(bus: SilentServer())
+        let platform = LinuxPlatform(base: base, filePanels: panels, notifications: notifications)
         XCTAssertTrue(platform.filePanels === panels)
         XCTAssertTrue(platform.pasteboard(named: "drag") === base.pasteboard(named: "drag"))
-        XCTAssertTrue(platform.notifications === base.notifications)
+        XCTAssertTrue(platform.notifications === notifications)
     }
 }
 
@@ -83,4 +151,23 @@ private final class Panels: PlatformFilePanels {
               completion: @escaping (PlatformPanelResult<[URL]>) -> Void) -> PlatformPanel { Panel() }
     func save(_ request: PlatformSavePanelRequest, host: PlatformPanelHost, willPresent: ((PlatformPanel) -> Void)?,
               completion: @escaping (PlatformPanelResult<URL>) -> Void) -> PlatformPanel { Panel() }
+}
+
+private final class SilentServer: DesktopNotificationBus {
+    func observe(_ handler: @escaping (DesktopNotificationSignal) -> Void) -> PlatformObservation { PlatformBlockObservation {} }
+    func capabilities(_ reply: @escaping ([String]?) -> Void) {}
+    func notify(_ call: DesktopNotificationCall, replaces: UInt32, reply: @escaping (UInt32?) -> Void) {}
+    func close(id: UInt32) {}
+}
+
+private final class NotificationLog: PlatformNotificationsDelegate {
+    var log: [String] = []
+    var onResponse: (() -> Void)?
+
+    func platformNotificationDelivered(_ notification: PlatformDeliveredNotification) { log.append("delivered " + notification.identifier) }
+
+    func platformNotification(_ notification: PlatformDeliveredNotification, didReceive response: PlatformNotificationResponse) {
+        log.append("\(response) " + notification.identifier)
+        onResponse?()
+    }
 }

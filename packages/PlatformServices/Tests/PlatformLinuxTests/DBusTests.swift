@@ -69,6 +69,15 @@ final class DBusTests: XCTestCase {
         XCTAssertEqual(arguments[2]["multiple"], .bool(false))
     }
 
+    func testNotificationArguments() {
+        let request = PlatformNotificationRequest(identifier: "a", title: "Title", body: "Text", userInfo: ["secret": "hidden"])
+        let call = DesktopNotificationCall(request, reply: nil, capabilities: DesktopNotificationCapabilities(["actions", "body", "sound"]))
+        XCTAssertEqual(call.arguments(replaces: 4), [
+            .string("Telegram"), .uint32(4), .string("telegram"), .string("Title"), .string("Text"), .array(of: "s", [.string("default"), .string("")]),
+            .dictionary(["category": .string("im.received"), "suppress-sound": .bool(true)]), .int32(-1)
+        ])
+    }
+
     #if !os(Windows)
     func testBusAddresses() {
         XCTAssertEqual(DBusConnection.paths("tcp:host=a;unix:guid=1,path=/run/a%20b;unix:abstract=/tmp/x,guid=2"), ["/run/a b", "\0/tmp/x"])
@@ -106,6 +115,38 @@ final class DBusTests: XCTestCase {
         wait(for: [stopped], timeout: 10)
         bus.cancel()
         XCTAssertEqual(call(connection, "GetId"), .failure(.disconnected))
+    }
+
+    func testNotificationMessagesOnARealBus() throws {
+        let daemon = try BusDaemon()
+        defer { daemon.stop() }
+        let bus = SessionNotificationBus(try DBusConnection(address: daemon.address))
+        let server = try DBusConnection(address: daemon.address)
+        var signals: [String] = []
+        let lock = NSLock()
+        let changed = expectation(description: "server appeared")
+        let received = expectation(description: "signals")
+        received.expectedFulfillmentCount = 3
+        let observation = bus.observe { signal in
+            if case .serverChanged = signal { return changed.fulfill() }
+            lock.withLock { signals.append("\(signal)") }
+            received.fulfill()
+        }
+        let missing = expectation(description: "no server")
+        bus.capabilities {
+            XCTAssertNil($0)
+            missing.fulfill()
+        }
+        wait(for: [missing], timeout: 10)
+        XCTAssertEqual(try call(server, "RequestName", [.string("org.freedesktop.Notifications"), .uint32(0)]).get(), [.uint32(1)])
+        wait(for: [changed], timeout: 10)
+        for (member, value) in [("NotificationClosed", DBusValue.uint32(2)), ("ActionInvoked", .string("default")), ("NotificationReplied", .string("да"))] {
+            server.emit(path: "/org/freedesktop/Notifications", interface: "org.freedesktop.Notifications", member: member, [.uint32(7), value])
+            server.emit(path: "/org/freedesktop/Notifications", interface: "org.freedesktop.Notifications", member: member, [.string("7")])
+        }
+        wait(for: [received], timeout: 10)
+        XCTAssertEqual(lock.withLock { signals }, ["closed(7)", "invoked(7, action: \"default\")", "replied(7, text: \"да\")"])
+        observation.cancel()
     }
 
     private func call(_ connection: DBusConnection, _ member: String, _ body: [DBusValue] = []) -> Result<[DBusValue], DBusError> {

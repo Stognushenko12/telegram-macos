@@ -49,6 +49,16 @@ public final class DBusConnection {
         link.send(message, reply: reply)
     }
 
+    public func emit(path: String, interface: String, member: String, _ body: [DBusValue]) {
+        var message = DBusMessage(.signal)
+        message.path = path
+        message.interface = interface
+        message.member = member
+        message.body = body
+        message.expectsReply = false
+        link.send(message)
+    }
+
     public func observe(sender: String, path: String, interface: String, member: String, _ handler: @escaping ([DBusValue]) -> Void) -> PlatformObservation {
         let rule = "type='signal',sender='\(sender)',path='\(path)',interface='\(interface)',member='\(member)'"
         let id = link.add(DBusLink.Listener(path: path, interface: interface, member: member, handler: handler))
@@ -64,10 +74,15 @@ public final class DBusConnection {
 
     /// Reports each time the owner of a bus name goes away or is replaced, and the loss of the bus itself.
     public func observeLoss(of name: String, _ handler: @escaping () -> Void) -> PlatformObservation {
+        observeOwner(of: name) { if $0 { handler() } }
+    }
+
+    /// Reports each change of a bus name's owner, with whether it had one before. The loss of the bus counts as losing the owner.
+    public func observeOwner(of name: String, _ handler: @escaping (_ hadOwner: Bool) -> Void) -> PlatformObservation {
         let owner = observe(sender: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged") { body in
-            if body.count == 3, body[0].text == name, body[1].text?.isEmpty == false { handler() }
+            if body.count == 3, body[0].text == name { handler(body[1].text?.isEmpty == false) }
         }
-        let id = link.addDisconnect(handler)
+        let id = link.addDisconnect { handler(true) }
         return PlatformBlockObservation { [weak self] in
             owner.cancel()
             self?.link.remove(id)

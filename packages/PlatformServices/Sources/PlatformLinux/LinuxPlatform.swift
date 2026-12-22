@@ -1,14 +1,16 @@
 import Foundation
 import PlatformServices
 
-/// Linux services over the desktop portals. Everything without a Linux provider yet comes from `base`.
+/// Linux services over the session bus. Everything without a Linux provider yet comes from `base`.
 public final class LinuxPlatform: PlatformServicing {
     public let filePanels: PlatformFilePanels
+    public let notifications: PlatformNotifications
     private let base: PlatformServicing
 
-    public init(base: PlatformServicing, filePanels: PlatformFilePanels) {
+    public init(base: PlatformServicing, filePanels: PlatformFilePanels, notifications: PlatformNotifications) {
         self.base = base
         self.filePanels = filePanels
+        self.notifications = notifications
     }
 
     public var workspace: PlatformWorkspace { base.workspace }
@@ -18,7 +20,6 @@ public final class LinuxPlatform: PlatformServicing {
     public var cursor: PlatformCursor { base.cursor }
     public var haptics: PlatformHaptics { base.haptics }
     public var sounds: PlatformSounds { base.sounds }
-    public var notifications: PlatformNotifications { base.notifications }
     public var sharing: PlatformSharing { base.sharing }
     public var application: PlatformApplication { base.application }
     public var input: PlatformInput { base.input }
