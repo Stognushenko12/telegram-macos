@@ -29,7 +29,7 @@ jobs:
           git fetch -q --depth 1 --filter=blob:none origin $IOS
           git sparse-checkout set submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4 && git checkout -q $IOS
           mkdir /tmp/b && cd /tmp/b
-          /tmp/ios/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4/configure --prefix=/opt/ffmpeg --disable-programs --disable-doc --enable-pic --disable-all --disable-everything --disable-debug \
+          /tmp/ios/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4/configure --cc=clang --prefix=/opt/ffmpeg --disable-programs --disable-doc --enable-pic --disable-all --disable-everything --disable-debug \
             --enable-avcodec --enable-swresample --enable-avformat --enable-libopus --enable-libvpx --enable-libdav1d \
             --enable-bsf=aac_adtstoasc,vp9_superframe,h264_mp4toannexb \
             --enable-decoder=mjpeg,mjpegb,prores,mpeg4,h264,libvpx_vp9,hevc,libopus,mp3,aac,flac,pcm_s16le,pcm_s24le,pcm_f32le,vorbis,libdav1d \
