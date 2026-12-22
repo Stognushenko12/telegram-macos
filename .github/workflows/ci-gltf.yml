@@ -23,22 +23,11 @@ jobs:
           grep -E 'error:' /tmp/alone.log | head -8
           git fetch -q origin check-matrices
           git -c user.email=ci@local -c user.name=ci merge --no-edit FETCH_HEAD || true
-          python3 - <<'P'
-          from pathlib import Path
-          p = Path('Package.swift')
-          t = p.read_text()
-          old = 'let portableTargets = assetTargets.union(["LoomPortableSIMD", "LoomSIMD", "LoomGeometry", "LoomCoreAnimation", "LoomGame", "LoomWireBytes", "LoomAudioPayload", "LoomModelPayload", "LoomTiledImport", "LoomCore", "LoomCompiler", "LoomBenchScenes"])'
-          new = 'let portableTargets = assetTargets.union(["LoomPortableSIMD", "LoomSIMD", "LoomGeometry", "LoomCoreAnimation", "LoomGame", "LoomWireBytes", "LoomAudioPayload", "LoomModelPayload", "LoomGLTF", "LoomTiledImport", "LoomCore", "LoomCompiler", "LoomBenchScenes"])'
-          if '<<<<<<<' in t:
-              start = t.index('<<<<<<<')
-              mid = t.index('=======')
-              end = t.index('>>>>>>>')
-              t = t[:start] + t[mid+8:end] + t[t.index('\n', end)+1:]
-          if old not in t:
-              raise SystemExit('portableTargets line missing after merge')
-          p.write_text(t.replace(old, new, 1))
-          P
+          git checkout --theirs Package.swift
+          git add Package.swift
+          sed -i 's/"LoomModelPayload", "LoomTiledImport"/"LoomModelPayload", "LoomGLTF", "LoomTiledImport"/' Package.swift
           git diff --name-only --diff-filter=U | grep . && exit 1 || true
+          grep -q '"LoomGLTF"' Package.swift
           echo '== check-gltf with check-matrices'
           git log -1 --format='%h %s'
           swift build --target LoomGLTF > /tmp/b.log 2>&1; code=$?
