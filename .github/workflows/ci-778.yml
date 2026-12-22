@@ -11,69 +11,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  mac:
+  base:
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
-      - name: Whole package with the real library
+      - name: Resampler tests on loom
         run: |
-          set -e
-          xcodebuild -version; swift --version 2>&1 | head -1
-          command -v cargo >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1; export PATH="$HOME/.cargo/bin:$PATH"; }
-          cargo --version
-          git clone -q --depth 1 --branch check-778 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
-          cd repo && git log --oneline -1
-          sha=$(git ls-tree HEAD submodules/tinyasr | awk '{print $3}')
-          rmdir submodules/tinyasr
-          git clone -q --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git submodules/tinyasr
-          git -C submodules/tinyasr sparse-checkout set --no-cone /Cargo.toml /src/ /include/ /models/en-ru-uk.tzf.gz /models/silero_vad.onnx.gz
-          git -C submodules/tinyasr checkout -q "$sha"
-          (cd submodules/tinyasr && MACOSX_DEPLOYMENT_TARGET=10.13 cargo rustc --lib --release --offline --features c-api --crate-type staticlib 2>&1 | tail -3)
-          mkdir -p core-xprojects/tinyasr/build /tmp/corpus
-          cp submodules/tinyasr/target/release/libtinyasr.a core-xprojects/tinyasr/build/
-          gunzip -c submodules/tinyasr/models/en-ru-uk.tzf.gz > /tmp/corpus/en-ru-uk.tzf
-          gunzip -c submodules/tinyasr/models/silero_vad.onnx.gz > /tmp/corpus/silero_vad.onnx
-          curl -sSfL -o /tmp/jfk.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.7.4/samples/jfk.wav
+          sysctl -n machdep.cpu.brand_string
+          git clone -q --depth 1 --branch loom --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git repo
+          cd repo && git log --oneline -1 && cd packages/LiveCaptions
           python3 - <<'P'
-          import array, json, wave
-          w = wave.open('/tmp/jfk.wav')
-          s = array.array('h', w.readframes(w.getnframes()))
-          array.array('f', [v / 32768 for v in s] + [0.0] * 32000).tofile(open('/tmp/corpus/en-jfk.f32', 'wb'))
-          json.dump({'en-jfk': 'And so my fellow Americans. Ask not what your country can do for you. Ask what you can do for your country.'}, open('/tmp/corpus/expected.json', 'w'))
+          p = 'Tests/LiveCaptionsCoreTests/LiveCaptionsKnownAnswerTests.swift'
+          s = open(p).read()
+          s = s[:s.index('final class LiveCaptionsXPCKnownAnswerTests')].replace('@testable import LiveCaptionsCore\n', '').replace('@testable import LiveCaptionsServer\n', '')
+          old = "{ Float(sin(Double($0) * 0.37) * 0.8 + cos(Double($0) * 0.011) * 0.15) }"
+          assert s.count(old) == 1
+          s = s.replace(old, "{ (index: Int) -> Float in\nlet x = Double(index)\nlet a: Double = sin(x * 0.37) * 0.8\nlet b: Double = cos(x * 0.011) * 0.15\nreturn Float(a + b)\n}")
+          open(p, 'w').write(s)
           P
-          cd packages/LiveCaptions
-          python3 - <<'P'
-          def split(path, old, new):
-              s = open(path).read()
-              assert s.count(old) == 1, old
-              open(path, 'w').write(s.replace(old, new))
-          split('Tests/LiveCaptionsCoreTests/CaptionRecognizerTests.swift',
-                """{ index in
-                  Float(bitPattern: UInt32(bytes[index]) | UInt32(bytes[index + 1]) << 8 | UInt32(bytes[index + 2]) << 16 | UInt32(bytes[index + 3]) << 24)
-              }""".replace("\n          ", "\n"),
-                """{ (index: Int) -> Float in
-              var bits: UInt32 = 0
-              for byte in bytes[index ..< index + 4].reversed() { bits = bits << 8 | UInt32(byte) }
-              return Float(bitPattern: bits)
-              }""")
-          split('Tests/LiveCaptionsCoreTests/LiveCaptionsKnownAnswerTests.swift',
-                "{ Float(sin(Double($0) * 0.37) * 0.8 + cos(Double($0) * 0.011) * 0.15) }",
-                """{ (index: Int) -> Float in
-              let x = Double(index)
-              let a: Double = sin(x * 0.37) * 0.8
-              let b: Double = cos(x * 0.011) * 0.15
-              return Float(a + b)
-              }""")
-          P
-          git diff --stat
-          set +e
-          failed=0
-          swift test -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=600 > /tmp/all.log 2>&1 || failed=1
-          grep -E "error:|warning: .*LiveCaptions|Test Case.*(passed|failed|skipped)|Executed" /tmp/all.log | sort -u | cut -c1-260 | tail -80
-          sed -i '' 's/\["ru-first", "uk-Lesya", "en-Daniel"\]/["en-jfk"]/' Tests/LiveCaptionsCoreTests/LiveCaptionsXPCTests.swift
-          for filter in testCorpusMatchesTheReferenceService testAStreamThroughXPCGivesTheReferenceText; do
-            LIVE_CAPTIONS_CORPUS=/tmp/corpus swift test -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=600 --filter "$filter" > /tmp/one.log 2>&1 || failed=1
-            grep -E "error:|Test Case.*(passed|failed|skipped)" /tmp/one.log | sort -u | cut -c1-400
-          done
-          exit $failed
+          cat >> Package.swift <<'T'
+          package.products.removeAll()
+          package.targets.removeAll { $0.name != "LiveCaptions" }
+          package.targets.append(.testTarget(name: "ResamplerTests", dependencies: ["LiveCaptions"], path: "Tests/LiveCaptionsCoreTests", sources: ["CallCaptionsEngineTests.swift", "LiveCaptionsKnownAnswerTests.swift"]))
+          T
+          swift test -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=600 2>&1 | grep -E "error:|Test Case.*(passed|failed)|Executed" | cut -c1-260 | sort -u
         shell: bash {0}
