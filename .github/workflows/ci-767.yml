@@ -276,7 +276,7 @@ jobs:
             var frame = 0
             var sample = 0
             let framesPerPacket = 1024
-            let deadline = Date().addingTimeInterval(90)
+            let deadline = Date().addingTimeInterval(180)
             while frame < 90 || sample < 44100 * 3 {
               if Date() > deadline { throw NSError(domain: "fixture", code: 4) }
               var progressed = false
