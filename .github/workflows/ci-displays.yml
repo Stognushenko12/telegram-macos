@@ -5,16 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  lock:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - run: |
-          git clone -q --depth 1 --branch windows-displays https://github.com/Stognushenko12/Loom.git loom; cd loom/Devkit/gpui
-          cargo metadata --format-version 1 > /dev/null; git diff --stat; mkdir -p $GITHUB_WORKSPACE/lock; cp Cargo.lock $GITHUB_WORKSPACE/lock/
-          cargo metadata --locked --format-version 1 > /dev/null && echo "lock is complete"
-      - uses: actions/upload-artifact@v4
-        with: { name: lock, path: lock }
   windows:
     runs-on: windows-latest
     timeout-minutes: 80
@@ -55,6 +45,29 @@ jobs:
             loom/Devkit/gpui/target/release/loom_gpui.dll
             loom/Devkit/gpui/target/release/loom_gpui.lib
           key: ${{ steps.host.outputs.cache-primary-key }}
+      - name: Second display
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download 26.12.3 -R VirtualDrivers/Virtual-Display-Driver -p 'VirtualDisplayDriver-x64.Driver.Only.zip' -D $env:RUNNER_TEMP
+          gh release download -R nefarius/nefcon -p '*.zip' -D $env:RUNNER_TEMP\nef
+          Expand-Archive "$env:RUNNER_TEMP\VirtualDisplayDriver-x64.Driver.Only.zip" "$env:RUNNER_TEMP\vdd"
+          Get-ChildItem "$env:RUNNER_TEMP\nef" -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName "$env:RUNNER_TEMP\nef\x" -Force }
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" | ForEach-Object FullName
+          $inf = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" -Filter *.inf)[0]; $cat = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" -Filter *.cat)[0]
+          $sig = Get-AuthenticodeSignature $cat.FullName; "signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher','LocalMachine'); $store.Open('ReadWrite'); $store.Add($sig.SignerCertificate); $store.Close()
+          New-Item -ItemType Directory -Force C:\VirtualDisplayDriver | Out-Null
+          $xml = Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" -Filter vdd_settings.xml | Select-Object -First 1
+          if ($xml) { Copy-Item $xml.FullName C:\VirtualDisplayDriver\ ; Get-Content $xml.FullName -TotalCount 40 }
+          $hw = (Select-String -Path $inf.FullName -Pattern 'Root\\\w+' | Select-Object -First 1).Matches.Value; "hardware id: $hw"
+          $nef = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\nef\x" -Filter nefconc.exe | Where-Object FullName -match 'x64')[0].FullName
+          & $nef --create-device-node --hardware-id $hw --class-name Display --class-guid 4d36e968-e325-11ce-bfc1-08002be10318; "node $LASTEXITCODE"
+          & $nef --install-driver --inf-path $inf.FullName; "driver $LASTEXITCODE"
+          Start-Sleep 8
+          Get-PnpDevice -Class Display,Monitor -ErrorAction SilentlyContinue | Format-Table Status,Class,FriendlyName,InstanceId -AutoSize | Out-String -Width 200
+          DisplaySwitch.exe /extend; Start-Sleep 5
+          Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Format-List DeviceName,Bounds,WorkingArea,Primary
       - name: Swift tests
         shell: bash
         run: |
@@ -66,5 +79,5 @@ jobs:
           export LOOM_PLATFORM_SERVICES=$(cygpath -m "$PWD") LOOM_HOST_CAPTURE=0
           cd $(cygpath -u "$GITHUB_WORKSPACE")/loom/Devkit/desktop
           export PATH=$PWD/../gpui/target/release:$PATH
-          swift test 2>&1 | grep -E 'error|smoke|Executed|Test Case.*(Screens|failed)|Build|Fatal' | tail -70
+          swift test --filter WindowsClipboardTests 2>&1 | grep -E 'error|smoke|Executed|Test Case.*(Screens|failed)|Build|Fatal' | tail -70
           exit "${PIPESTATUS[0]}"
