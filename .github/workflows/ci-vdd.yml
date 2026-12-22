@@ -1,0 +1,41 @@
+name: CI second display
+on:
+  push:
+    branches: [ci-vdd]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Second display
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download 26.12.3 -R VirtualDrivers/Virtual-Display-Driver -p 'VirtualDisplayDriver-x64.Driver.Only.zip' -D $env:RUNNER_TEMP
+          gh release download -R nefarius/nefcon -p '*.zip' -D $env:RUNNER_TEMP\nef
+          Expand-Archive "$env:RUNNER_TEMP\VirtualDisplayDriver-x64.Driver.Only.zip" "$env:RUNNER_TEMP\vdd"
+          Get-ChildItem "$env:RUNNER_TEMP\nef" -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName "$env:RUNNER_TEMP\nef\x" -Force }
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" | ForEach-Object FullName
+          $inf = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" -Filter *.inf)[0]; $cat = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" -Filter *.cat)[0]
+          $sig = Get-AuthenticodeSignature $cat.FullName; "signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('TrustedPublisher','LocalMachine'); $store.Open('ReadWrite'); $store.Add($sig.SignerCertificate); $store.Close()
+          New-Item -ItemType Directory -Force C:\VirtualDisplayDriver | Out-Null
+          $xml = Get-ChildItem -Recurse "$env:RUNNER_TEMP\vdd" -Filter vdd_settings.xml | Select-Object -First 1
+          if ($xml) { Copy-Item $xml.FullName C:\VirtualDisplayDriver\ ; Get-Content $xml.FullName -TotalCount 40 }
+          $hw = (Select-String -Path $inf.FullName -Pattern 'Root\\\w+' | Select-Object -First 1).Matches.Value; "hardware id: $hw"
+          $nef = (Get-ChildItem -Recurse "$env:RUNNER_TEMP\nef\x" -Filter nefconc.exe | Where-Object FullName -match 'x64')[0].FullName
+          & $nef --create-device-node --hardware-id $hw --class-name Display --class-guid 4d36e968-e325-11ce-bfc1-08002be10318; "node $LASTEXITCODE"
+          & $nef --install-driver --inf-path $inf.FullName; "driver $LASTEXITCODE"
+          Start-Sleep 8
+          Get-PnpDevice -Class Display,Monitor -ErrorAction SilentlyContinue | Format-Table Status,Class,FriendlyName,InstanceId -AutoSize | Out-String -Width 200
+          DisplaySwitch.exe /extend; Start-Sleep 5
+          Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Format-List DeviceName,Bounds,WorkingArea,Primary
+      - shell: bash
+        run: |
+          mkdir -p mini/src; cd mini
+          printf '[package]\nname = "mini"\nversion = "0.1.0"\nedition = "2024"\n[dependencies]\nsafer-ffi = { version = "0.1", default-features = false, features = ["std"] }\nwinsafe = { version = "0.0.29", features = ["gdi"] }\ndisplay-info = "0.5"\n' > Cargo.toml
+          cp ../displays.rs src/displays.rs; echo 'pub mod displays;' > src/lib.rs
+          cargo test -- --nocapture 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -70
