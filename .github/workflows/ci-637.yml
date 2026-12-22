@@ -34,7 +34,7 @@ jobs:
           EOF
           sed -i 's/^          //' "$pkg/Package.swift"
           cp packages/CallVideoLayer/Sources/CallVideoFrame.swift "$pkg/Sources/CallVideoFrame/CallVideoFrame.swift"
-          printf 'import Foundation\npublic struct CGSize: Equatable {\n    public var width: Double\n    public var height: Double\n    public init(width: Double, height: Double) {\n        self.width = width\n        self.height = height\n    }\n}\npublic typealias CGFloat = Double\n' > "$pkg/Sources/CallVideoFrame/Geometry.swift"
+          printf 'import Foundation\npublic struct CGSize: Equatable {\n    public var width: Double\n    public var height: Double\n    public init(width: Double, height: Double) {\n        self.width = width\n        self.height = height\n    }\n    public init(width: Int, height: Int) {\n        self.width = Double(width)\n        self.height = Double(height)\n    }\n}\npublic typealias CGFloat = Double\n' > "$pkg/Sources/CallVideoFrame/Geometry.swift"
           printf 'public enum OngoingCallVideoOrientation {\n    case rotation0\n    case rotation90\n    case rotation180\n    case rotation270\n}\n' > "$pkg/Sources/CallVideoFrame/Orientation.swift"
           sed -n '/^extension CallVideoFrame {$/,/^}$/p' packages/CallVideoLayer/Sources/MetalVideoRenderView.swift > "$pkg/Sources/CallVideoFrame/FrameOrientation.swift"
           sed -n '/^open class CallVideo {$/,/^    public var videoMetricsDidUpdate/p' packages/CallVideoLayer/Sources/MetalCallVideoView.swift | sed '$d' > "$pkg/Sources/CallVideoFrame/VideoMetrics.swift"
