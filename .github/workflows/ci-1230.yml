@@ -34,3 +34,19 @@ jobs:
           echo "test_exit:$status"
           exit "$status"
         shell: bash {0}
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - name: Test PlatformServices
+        run: |
+          git clone -q --depth 1 --branch check-1230 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log --oneline -1
+          xcodebuild -version
+          swift --version
+          swift test --package-path packages/PlatformServices 2>&1 | tee /tmp/test.log | grep -E 'Test Suite|Test Case|Executed|error|failed|skipped|warning:|XCTAssert'
+          status=${PIPESTATUS[0]}
+          echo "test_exit:$status"
+          exit "$status"
+        shell: bash {0}
