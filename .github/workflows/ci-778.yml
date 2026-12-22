@@ -11,124 +11,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    container: swift:6.4.4-noble
-    timeout-minutes: 15
-    steps:
-      - name: Portable targets
-        run: |
-          git clone -q --depth 1 --branch check-778 https://github.com/Stognushenko12/telegram-macos.git repo
-          cd repo && git log --oneline -1 && cd packages/LiveCaptions
-          cat >> Package.swift <<'T'
-          let portable = ["LiveCaptionsContract", "LiveCaptionsStreams", "LiveCaptionsStreamsTests"]
-          package.products.removeAll()
-          package.targets.removeAll { !portable.contains($0.name) }
-          T
-          swift test 2>&1 | tail -60
-          exit "${PIPESTATUS[0]}"
-        shell: bash {0}
-  native:
-    runs-on: ubuntu-latest
-    container: swift:6.4.4-noble
-    timeout-minutes: 25
-    steps:
-      - name: Real recognizer behind the portable streams
-        run: |
-          set -e
-          apt-get update -qq && apt-get install -y -qq curl python3 >/dev/null
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1
-          git clone -q --depth 1 --branch check-778 https://github.com/Stognushenko12/telegram-macos.git repo
-          cd repo
-          sha=$(git ls-tree HEAD submodules/tinyasr | awk '{print $3}')
-          rmdir submodules/tinyasr
-          git clone -q --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git submodules/tinyasr
-          git -C submodules/tinyasr sparse-checkout set --no-cone /Cargo.toml /src/ /include/ /models/en-ru-uk.tzf.gz /models/silero_vad.onnx.gz
-          git -C submodules/tinyasr checkout -q "$sha"
-          (cd submodules/tinyasr && ~/.cargo/bin/cargo rustc --lib --release --offline --features c-api --crate-type staticlib 2>&1 | tail -3)
-          mkdir -p core-xprojects/tinyasr/build
-          cp submodules/tinyasr/target/release/libtinyasr.a core-xprojects/tinyasr/build/
-          gunzip -c submodules/tinyasr/models/en-ru-uk.tzf.gz > /tmp/asr
-          gunzip -c submodules/tinyasr/models/silero_vad.onnx.gz > /tmp/vad
-          curl -sSfL -o /tmp/jfk.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.7.4/samples/jfk.wav
-          python3 - <<'P'
-          import array, wave
-          w = wave.open('/tmp/jfk.wav')
-          assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
-          s = array.array('h', w.readframes(w.getnframes()))
-          array.array('f', [v / 32768 for v in s] + [0.0] * 32000).tofile(open('/tmp/pcm', 'wb'))
-          print('samples', len(s))
-          P
-          cd packages/LiveCaptions
-          mkdir -p Tests/NativeProbeTests
-          python3 - <<'P'
-          s = open('Tests/LiveCaptionsCoreTests/CaptionRecognizerTests.swift').read()
-          a = s.index('    func testTruncatedModelsAreRefusedByTheLibrary'); b = s.index('    func testCorpusMatchesTheReferenceService')
-          open('Tests/NativeProbeTests/NativeProbeTests.swift', 'w').write('''import XCTest
-          import LiveCaptionsContract
-          import LiveCaptionsCore
-          import LiveCaptionsStreams
-
-          final class NativeProbeTests: XCTestCase {
-          ''' + s[a:b] + '''
-              func testRealModelThroughTheStreams() throws {
-                  func bytes(_ path: String) throws -> [UInt8] { [UInt8](try Data(contentsOf: URL(fileURLWithPath: path))) }
-                  let asr = try bytes("/tmp/asr"), vad = try bytes("/tmp/vad")
-                  let streams = CaptionStreams { try CaptionModels(recognizer: $0, voiceDetector: $1, threads: $2) }
-                  for count in [1, 4, 64, 4096, asr.count / 2, asr.count - 1] {
-                      streams.load(recognizer: Array(asr.prefix(count)), voiceDetector: vad, threads: 2) { error, languages in
-                          print("truncated to", count, "->", error ?? "loaded")
-                          XCTAssertTrue(error?.hasPrefix("the model didn't load") == true)
-                          XCTAssertEqual(languages, [])
-                      }
-                  }
-                  streams.load(recognizer: asr, voiceDetector: Array(vad.prefix(vad.count / 2)), threads: 2) { error, _ in
-                      print("truncated detector ->", error ?? "loaded")
-                      XCTAssertNotNil(error)
-                  }
-                  streams.load(recognizer: asr, voiceDetector: vad, threads: 2) { error, languages in
-                      XCTAssertNil(error)
-                      XCTAssertEqual(languages, ["en", "ru", "uk"])
-                  }
-                  let raw = try Data(contentsOf: URL(fileURLWithPath: "/tmp/pcm"))
-                  let blocks = stride(from: 0, to: raw.count - raw.count % 4, by: 6400).map { raw[$0 ..< min(raw.count - raw.count % 4, $0 + 6400)] }
-                  let models = try CaptionModels(recognizer: asr, voiceDetector: vad, threads: 2)
-                  let direct = try XCTUnwrap(CaptionSession(models: models, languages: ["en"]))
-                  var expected: [Data] = []
-                  for block in blocks { expected.append(direct.pushRaw(LiveCaptionsXPCInterface.decode(Data(block))!)) }
-                  expected.append(direct.finishRaw())
-                  for _ in 0 ..< 2 {
-                      streams.open(1, languages: "en") { XCTAssertTrue($0) }
-                      var received: [Data] = []
-                      for block in blocks { streams.append(1, samples: Data(block)) { received.append($0) } }
-                      let closed = expectation(description: "closed")
-                      streams.close(1, deliver: { received.append($0) }, reply: { closed.fulfill() })
-                      wait(for: [closed], timeout: 120)
-                      XCTAssertEqual(received, expected)
-                  }
-                  let events = try expected.filter { !$0.isEmpty }.flatMap { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [[String: Any]]) }
-                  var text = ""
-                  for event in events where event["type"] as? String == "commit" {
-                      for word in event["words"] as? [[String: Any]] ?? [] {
-                          if !text.isEmpty, word["join"] as? Bool != true { text += " " }
-                          text += word["text"] as? String ?? ""
-                      }
-                  }
-                  print("replies", expected.count, "events", events.count, "text:", text)
-                  XCTAssertTrue(text.lowercased().contains("country"))
-              }
-          }
-          ''')
-          P
-          cat >> Package.swift <<'T'
-          package.products.removeAll()
-          package.targets.removeAll { !["LiveCaptionsContract", "LiveCaptionsStreams", "LiveCaptionsCore", "TinyASR"].contains($0.name) }
-          package.targets.append(.testTarget(name: "NativeProbeTests", dependencies: ["LiveCaptionsContract", "LiveCaptionsCore", "LiveCaptionsStreams"]))
-          T
-          set +e
-          swift test -Xcc -I/usr/lib/swift -Xlinker -lm 2>&1 | tail -70
-          exit "${PIPESTATUS[0]}"
-        shell: bash {0}
   mac:
     runs-on: macos-26-intel
     timeout-minutes: 30
@@ -160,13 +42,37 @@ jobs:
           json.dump({'en-jfk': 'And so my fellow Americans. Ask not what your country can do for you. Ask what you can do for your country.'}, open('/tmp/corpus/expected.json', 'w'))
           P
           cd packages/LiveCaptions
+          python3 - <<'P'
+          def split(path, old, new):
+              s = open(path).read()
+              assert s.count(old) == 1, old
+              open(path, 'w').write(s.replace(old, new))
+          split('Tests/LiveCaptionsCoreTests/CaptionRecognizerTests.swift',
+                """{ index in
+                  Float(bitPattern: UInt32(bytes[index]) | UInt32(bytes[index + 1]) << 8 | UInt32(bytes[index + 2]) << 16 | UInt32(bytes[index + 3]) << 24)
+              }""".replace("\n          ", "\n"),
+                """{ (index: Int) -> Float in
+              var bits: UInt32 = 0
+              for byte in bytes[index ..< index + 4].reversed() { bits = bits << 8 | UInt32(byte) }
+              return Float(bitPattern: bits)
+              }""")
+          split('Tests/LiveCaptionsCoreTests/LiveCaptionsKnownAnswerTests.swift',
+                "{ Float(sin(Double($0) * 0.37) * 0.8 + cos(Double($0) * 0.011) * 0.15) }",
+                """{ (index: Int) -> Float in
+              let x = Double(index)
+              let a: Double = sin(x * 0.37) * 0.8
+              let b: Double = cos(x * 0.011) * 0.15
+              return Float(a + b)
+              }""")
+          P
+          git diff --stat
           set +e
           failed=0
-          swift test > /tmp/all.log 2>&1 || failed=1
+          swift test -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=600 > /tmp/all.log 2>&1 || failed=1
           grep -E "error:|warning: .*LiveCaptions|Test Case.*(passed|failed|skipped)|Executed" /tmp/all.log | sort -u | cut -c1-260 | tail -80
           sed -i '' 's/\["ru-first", "uk-Lesya", "en-Daniel"\]/["en-jfk"]/' Tests/LiveCaptionsCoreTests/LiveCaptionsXPCTests.swift
           for filter in testCorpusMatchesTheReferenceService testAStreamThroughXPCGivesTheReferenceText; do
-            LIVE_CAPTIONS_CORPUS=/tmp/corpus swift test --filter "$filter" > /tmp/one.log 2>&1 || failed=1
+            LIVE_CAPTIONS_CORPUS=/tmp/corpus swift test -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=600 --filter "$filter" > /tmp/one.log 2>&1 || failed=1
             grep -E "error:|Test Case.*(passed|failed|skipped)" /tmp/one.log | sort -u | cut -c1-400
           done
           exit $failed
