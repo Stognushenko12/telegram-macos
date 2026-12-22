@@ -196,8 +196,8 @@ jobs:
           curl -fsSL -o /tmp/opus.tgz https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
           tar -C /tmp/src -xf /tmp/opus.tgz
           cd /tmp/src/opus-1.5.2 && ./configure --prefix="$PREFIX" --disable-doc --disable-extra-programs --enable-pic && make -j4 && make install
-          python3 -m pip install --user meson ninja
-          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          python3 -m venv /tmp/py && /tmp/py/bin/pip install meson ninja
+          export PATH="/tmp/py/bin:$PATH"
           git clone -q --depth 1 --branch 1.5.0 https://github.com/videolan/dav1d.git /tmp/src/dav1d
           meson setup /tmp/src/dav1d-build /tmp/src/dav1d --prefix="$PREFIX" --libdir=lib --default-library=static -Denable_tools=false -Denable_tests=false
           ninja -C /tmp/src/dav1d-build install
