@@ -1,0 +1,34 @@
+name: CI 766
+on:
+  push:
+    branches: [ci-766]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Test ImageDecodeCore
+        run: |
+          set -e
+          apt-get -qq update && apt-get -qq install -y cmake make >/dev/null
+          git clone -q --depth 1 --branch check-766 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          src=core-xprojects/libwebp; out=$PWD/$src/build/libwebp
+          mkdir -p "$out/lib" /tmp/webp submodules/libwebp/SharedHeaders/libwebp/include
+          echo "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564  $src/libwebp-1.6.0.tar.gz" | sha256sum -c
+          tar -xzf $src/libwebp-1.6.0.tar.gz -C /tmp/webp
+          cmake -S /tmp/webp/libwebp-1.6.0 -B /tmp/webp/b -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWEBP_LINK_STATIC=1 -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_IMG2WEBP=0 -DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_GIF2WEBP=0 -DWEBP_BUILD_VWEBP=0 -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 -DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0 >/dev/null
+          make -C /tmp/webp/b -j4 >/dev/null
+          cp /tmp/webp/b/*.a "$out/lib/"
+          cp /tmp/webp/libwebp-1.6.0/src/webp/*.h submodules/libwebp/SharedHeaders/libwebp/include/
+          cd packages/ImageDecodeXPC
+          # The other targets import Apple frameworks.
+          printf '%s\n' 'let portable = ["ImageDecodeValidation", "ImageDecodeWebPNative", "ImageDecodeCore", "ImageDecodeCoreTests"]' 'package.targets.removeAll { !portable.contains($0.name) }' 'package.products = []' 'package.dependencies = []' >> Package.swift
+          swift test 2>&1 | tail -80
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
