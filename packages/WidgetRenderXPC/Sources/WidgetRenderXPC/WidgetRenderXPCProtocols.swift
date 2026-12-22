@@ -33,12 +33,10 @@ import LoomAssetWire
 public enum WidgetRenderXPCInterface {
     public static let bundleName = "WidgetService.xpc"
     public static let openTimeout: TimeInterval = 15
-    public static let slots = WidgetRenderLimits.slots
     public static let initialSlots = WidgetRenderLimits.initialSlots
     public static let maxMessageBytes = 4 << 20
     public static let maxStateBytes = 2 << 20
     public static let maxSelectedText = 1 << 20
-    public static let maxPixels = WidgetRenderLimits.maxPixels
     public static let maxRegions = 256
     public static let maxSurfaces = 8
     public static let maxHeight = WidgetRenderLimits.maxHeight
