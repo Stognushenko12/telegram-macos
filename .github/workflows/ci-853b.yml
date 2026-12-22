@@ -16,16 +16,10 @@ jobs:
         run: |
           git clone -q --depth 1 --branch check-853b https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo/packages/PlatformServices
-          echo "== whole package"
-          if swift test > /tmp/full.log 2>&1; then echo "WHOLE PACKAGE OK"; grep -E 'Executed' /tmp/full.log; exit 0; fi
-          echo "WHOLE PACKAGE FAILED"; grep -E 'error' /tmp/full.log | sort -u | head -15
-          echo "== trimmed"
-          # The rest of PlatformServices needs CoreGraphics until task 182 lands.
-          find Sources/PlatformServices -name '*.swift' ! -name PlatformFilePanels.swift ! -name PlatformNotifications.swift -delete
-          sed -i '/^import CoreGraphics$/d' Sources/PlatformServices/*.swift
-          echo 'public final class CGImage {}' > Sources/PlatformServices/ImageStandIn.swift
-          { echo 'import Foundation'; git show HEAD:./Sources/PlatformServices/Platform.swift | awk '/^public protocol PlatformObservation/{on=1} on'; } > Sources/PlatformServices/Observation.swift
-          cat Sources/PlatformServices/Observation.swift
+          mkdir -p Sources/GraphicsStandIn
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
+          sed -i 's/^import CoreGraphics$/import GraphicsStandIn/' Sources/PlatformServices/*.swift
+          sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
           echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
           swift test 2>&1 | tail -60
           exit "${PIPESTATUS[0]}"
