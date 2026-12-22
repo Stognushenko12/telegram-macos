@@ -29,7 +29,6 @@ jobs:
           exit "${PIPESTATUS[0]}"
         shell: bash {0}
   mac:
-    needs: linux
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
@@ -38,28 +37,16 @@ jobs:
           xcodebuild -version; swift --version
           git clone -q --depth 1 --branch check-773 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo && git log --oneline -1
-          git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/nova submodules/regex submodules/tlottie
-      - name: Whole packages
-        continue-on-error: true
-        run: |
-          failed=0
-          for p in WidgetRenderXPC TelegramXPC; do
-            extra=; [ $p = TelegramXPC ] && extra="--target WidgetServiceServer"
-            [ $p = WidgetRenderXPC ] && extra="--build-tests"
-            swift build $extra --package-path repo/packages/$p --scratch-path "$RUNNER_TEMP/full-$p" > "$RUNNER_TEMP/$p.log" 2>&1; code=$?
-            echo "=== $p exit $code"; [ $code = 0 ] || failed=1
-            grep -E 'error|not found|Undefined' "$RUNNER_TEMP/$p.log" | sort -u | cut -c1-260 | head -25; tail -4 "$RUNNER_TEMP/$p.log" | cut -c1-260
-          done
-          if grep -q 'Build complete' "$RUNNER_TEMP/WidgetRenderXPC.log"; then
-            swift test --package-path repo/packages/WidgetRenderXPC --scratch-path "$RUNNER_TEMP/full-WidgetRenderXPC" 2>&1 | grep -E "error|failed|skipped|Executed" | cut -c1-260 | tail -60
-          fi
-          exit $failed
-        shell: bash {0}
+          git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox
       - name: Core, client admission, colour matrix and the Metal ring
         run: |
+          cat >> repo/third-party/widget-sandbox/Package.swift <<'T'
+          package.targets.removeAll { !["WidgetSandbox", "WidgetSandboxProtocol"].contains($0.name) }
+          package.products.removeAll { !["WidgetSandbox", "WidgetSandboxProtocol"].contains($0.name) }
+          T
           cd repo/packages/WidgetRenderXPC
+          sed -i '' '/^import WidgetSandboxNova$/d' Tests/WidgetRenderXPCTests/TestRenderHelpers.swift
           cat >> Package.swift <<'T'
-          package.dependencies.removeAll()
           package.dependencies = [
               .package(name: "PlatformServices", path: "../PlatformServices"),
               .package(name: "BoundedInflate", path: "../BoundedInflate"),
@@ -70,13 +57,11 @@ jobs:
           package.targets += [
               .target(name: "WidgetRenderServer", dependencies: ["WidgetRenderCore", "WidgetRenderNative", "WidgetRenderXPC", .product(name: "BoundedMemory", package: "BoundedInflate")],
                       path: "Sources/WidgetRenderServer", sources: ["WidgetFrameRing.swift", "WidgetColorMatrix.swift"]),
-              .testTarget(name: "WidgetRenderXPCTests", dependencies: ["WidgetRenderNative", "WidgetRenderXPC", "WidgetRenderServer", .product(name: "BoundedMemory", package: "BoundedInflate")],
-                          path: "Tests/WidgetRenderXPCTests", sources: ["SurfaceAdmissionTests.swift", "WidgetColorMatrixTests.swift", "RingProbeTests.swift"]),
+              .testTarget(name: "WidgetRenderXPCTests", dependencies: ["WidgetRenderNative", "WidgetRenderXPC", "WidgetRenderServer", .product(name: "BoundedMemory", package: "BoundedInflate"), .product(name: "WidgetSandbox", package: "WidgetSandbox")],
+                          path: "Tests/WidgetRenderXPCTests", sources: ["TestRenderHelpers.swift", "RemoteWidgetDestructionTests.swift", "SurfaceAdmissionTests.swift", "WidgetColorMatrixTests.swift", "RingProbeTests.swift"]),
           ]
           T
           python3 - <<'P'
-          s = open('Tests/WidgetRenderXPCTests/TestRenderHelpers.swift').read()
-          a = s[s.index('func makeTestSurface'):s.index('func drainMainGap')]
           open('Tests/WidgetRenderXPCTests/RingProbeTests.swift', 'w').write('''import CoreVideo
           import IOSurface
           import QuartzCore
@@ -84,7 +69,6 @@ jobs:
           @testable import WidgetRenderServer
           @testable import WidgetRenderXPC
 
-          ''' + a + '''
           final class RingProbeTests: XCTestCase {
               func testRingKeepsItsSlotsThroughRenderAcknowledgeGrowTrimAndRelease() throws {
                   guard let ring = WidgetFrameRing() else { throw XCTSkip("no Metal device") }
