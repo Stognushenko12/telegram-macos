@@ -178,7 +178,7 @@ jobs:
           set -e
           xcodebuild -version
           swift --version
-          brew install nasm pkg-config libvpx opus dav1d ffmpeg
+          brew install nasm pkg-config libvpx opus dav1d
       - name: Vendored FFmpeg
         run: |
           set -e
