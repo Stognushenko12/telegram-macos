@@ -35,7 +35,14 @@ jobs:
         run: |
           cd repo/packages/ImageDecodeXPC
           # Xcode 26.6 rejects a closure in this file on loom too.
-          rm Tests/ImageDecodeXPCTests/LocalImageImportTests.swift
+          python3 - <<'PY'
+          p='Tests/ImageDecodeXPCTests/LocalImageImportTests.swift'
+          s=open(p).read()
+          line='        let client = self.client!\n'
+          head,tail=s.split('    func testPDFImportsGeometryLimitsAndFailClosedBehavior() throws {\n')
+          tail=tail.replace(line,'',1)
+          open(p,'w').write(head+'    func testPDFImportsGeometryLimitsAndFailClosedBehavior() throws {\n'+line+tail)
+          PY
           swift test > /tmp/test.log 2>&1; code=$?
           grep -E "error:|failed|Executed|warning: .*ImageDecode" /tmp/test.log | sort -u | head -80
           tail -15 /tmp/test.log
