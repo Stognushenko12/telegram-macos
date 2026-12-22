@@ -83,6 +83,6 @@ jobs:
         run: |
           cd Loom
           swift test --filter LoomGLTFTests > /tmp/b.log 2>&1; code=$?
-          grep -E 'error:|Test Case|passed|failed|Executed' /tmp/b.log | tail -80
+          grep -E 'error:|testDemoImportsWithSkeletonClipsMaterialsAndTexture|testSharedMaterialImageKeepsFactorsAndExternalResolverBehavior|Executed' /tmp/b.log
           exit $code
         shell: bash {0}
