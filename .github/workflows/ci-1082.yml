@@ -1,0 +1,49 @@
+name: CI 1082
+on:
+  push:
+    branches: [ci-1082]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-1082
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Portable ChatHeaderPanels tests
+        run: |
+          git clone -q --depth 1 --branch check-1082 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          echo "linux manifest"
+          sed -n '1,80p' packages/ChatHeaderPanels/Package.swift
+          cd packages/ChatHeaderPanels
+          swift test --filter HeaderStackFactsTests 2>&1 | tee /tmp/header.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -E 'Executed|Test Case|error:' /tmp/header.log
+          swift test 2>&1 | tee /tmp/all.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -E 'Executed' /tmp/all.log
+        shell: bash {0}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: ChatHeaderPanels tests
+        run: |
+          xcodebuild -version; swift --version
+          git clone -q --depth 1 --branch check-1082 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          git submodule update --init --depth 1 -- packages/Loom submodules/telegram-ios submodules/libwebp submodules/Mozjpeg submodules/Sparkle third-party/widget-sandbox third-party/twidget
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- submodules/libphonenumber || true
+          swift test --package-path packages/ChatHeaderPanels --filter 'HeaderStackFactsTests|ChatHeaderPendingRequestsTests' 2>&1 | tee /tmp/mac.log
+          status=${PIPESTATUS[0]}
+          grep -E 'Executed|error:' /tmp/mac.log | tail -40
+          exit "$status"
+        shell: bash {0}
