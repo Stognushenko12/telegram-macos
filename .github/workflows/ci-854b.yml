@@ -1,0 +1,42 @@
+name: CI 854b
+on:
+  push:
+    branches: [ci-854b]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Test PlatformLinux
+        run: |
+          git clone -q --depth 1 --branch check-854b https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo/packages/PlatformServices
+          echo "== whole package"
+          if swift test > /tmp/full.log 2>&1; then echo "WHOLE PACKAGE OK"; grep -E 'Executed' /tmp/full.log; exit 0; fi
+          echo "WHOLE PACKAGE FAILED"; grep -E 'error' /tmp/full.log | sort -u | head -15
+          echo "== trimmed"
+          # The rest of PlatformServices needs CoreGraphics until task 182 lands.
+          find Sources/PlatformServices -name '*.swift' ! -name PlatformFilePanels.swift ! -name PlatformNotifications.swift -delete
+          sed -i '/^import CoreGraphics$/d' Sources/PlatformServices/*.swift
+          echo 'public final class CGImage {}' > Sources/PlatformServices/ImageStandIn.swift
+          { echo 'import Foundation'; git show HEAD:./Sources/PlatformServices/Platform.swift | awk '/^public protocol PlatformObservation/{on=1} on'; } > Sources/PlatformServices/Observation.swift
+          echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - name: Test PlatformServices
+        run: |
+          git clone -q --depth 1 --branch check-854b https://github.com/Stognushenko12/telegram-macos.git repo
+          xcodebuild -version
+          swift test --package-path repo/packages/PlatformServices 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
