@@ -55,5 +55,43 @@ jobs:
           grep -E "error:|warning:.*MediaDecode|Executed|' (failed|passed)|undefined" /tmp/t.log | sort -u | cut -c1-300 | head -60
           [ $code = 0 ] || { tail -30 /tmp/t.log | cut -c1-400; exit $code; }
           echo "== address sanitizer"
+          export LSAN_OPTIONS=fast_unwind_on_malloc=0:malloc_context_size=30:print_suppressions=1
           ASAN_OPTIONS=detect_leaks=1 swift test -Xlinker -Bsymbolic --sanitize=address --scratch-path /tmp/asan > /tmp/a.log 2>&1; code=$?
-          grep -E "error:|Executed|ERROR|SUMMARY" /tmp/a.log | sort -u | head; exit $code
+          grep -E "error:|Executed" /tmp/a.log | sort -u
+          echo "== leak log"
+          awk '/LeakSanitizer|Direct leak|Indirect leak|SUMMARY:|#[0-9]+ 0x|leak of |Suppressions used/' /tmp/a.log
+          echo "== leak log end"
+          echo "== ffmpeg probe"
+          grep -oE 'losslessVP9 = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/clip.webm
+          cat > /tmp/ffmpeg_probe.c << 'EOF'
+          #include <libavformat/avformat.h>
+          #include <libavcodec/avcodec.h>
+          #include <stdio.h>
+          int main(int argc, char **argv) {
+            AVFormatContext *format = NULL;
+            if (avformat_open_input(&format, argv[1], NULL, NULL) < 0) return 1;
+            avformat_find_stream_info(format, NULL);
+            if (format->nb_streams > 0) {
+              const AVCodec *codec = avcodec_find_decoder(format->streams[0]->codecpar->codec_id);
+              AVCodecContext *ctx = codec ? avcodec_alloc_context3(codec) : NULL;
+              if (ctx) {
+                avcodec_parameters_to_context(ctx, format->streams[0]->codecpar);
+                avcodec_open2(ctx, codec, NULL);
+                avcodec_free_context(&ctx);
+              }
+            }
+            avformat_close_input(&format);
+            return 0;
+          }
+          EOF
+          clang -fsanitize=address -g -I/opt/ffmpeg/include /tmp/ffmpeg_probe.c -L/opt/ffmpeg/lib -lavformat -lavcodec -lavutil -lswresample -lvpx -lopus -ldav1d -lz -lbz2 -lm -lpthread -o /tmp/ffmpeg_probe
+          ASAN_OPTIONS=detect_leaks=1 /tmp/ffmpeg_probe /tmp/clip.webm > /tmp/p.log 2>&1; pcode=$?
+          echo "ffmpeg probe exit $pcode"
+          awk '/LeakSanitizer|Direct leak|Indirect leak|SUMMARY:|#[0-9]+ 0x|leak of /' /tmp/p.log
+          echo "== ffmpeg probe end"
+          echo "== empty asan main"
+          printf 'int main(void){return 0;}\n' > /tmp/empty.c
+          clang -fsanitize=address -g /tmp/empty.c -o /tmp/empty
+          ASAN_OPTIONS=detect_leaks=1 /tmp/empty > /tmp/e.log 2>&1; echo "empty exit $?"
+          cat /tmp/e.log
+          exit $code
