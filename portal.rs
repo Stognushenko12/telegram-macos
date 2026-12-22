@@ -19,7 +19,7 @@ const BODY_LIMIT: usize = 4 << 20;
 const URI_LIMIT: usize = 32 << 10;
 const COUNT_LIMIT: usize = 4096;
 
-type Event = extern "C" fn(u32, u32, u32, char_p::Ref<'_>);
+type Event = extern "C" fn(u32, u32, u32, char_p::Raw);
 type Filter = (String, Vec<(u32, String)>);
 
 struct Portal {
@@ -43,7 +43,7 @@ fn portal<T>(f: impl FnOnce(&mut Portal) -> T) -> Option<T> {
 
 fn emit(event: Event, kind: u32, id: u32, code: u32, text: &str) {
     if let Ok(text) = char_p::Box::try_from(text.to_owned()) {
-        event(kind, id, code, text.as_ref());
+        event(kind, id, code, text.as_ref().into());
     }
 }
 
@@ -139,7 +139,7 @@ fn connect(connection: Connection, event: Event) -> zbus::Result<()> {
 }
 
 #[ffi_export]
-pub fn loom_portal_connect(event: extern "C" fn(u32, u32, u32, char_p::Ref<'_>)) -> bool {
+pub fn loom_portal_connect(event: extern "C" fn(u32, u32, u32, char_p::Raw)) -> bool {
     lock().is_none() && Connection::session().and_then(|connection| connect(connection, event)).is_ok()
 }
 
@@ -155,7 +155,7 @@ pub fn loom_portal_flag(name: char_p::Ref<'_>, on: bool) {
 
 #[ffi_export]
 pub fn loom_portal_path(name: char_p::Ref<'_>, path: char_p::Ref<'_>) {
-    portal(|p| p.options.insert(name.to_string(), Value::from(path.to_bytes_with_nul().to_vec())));
+    portal(|p| p.options.insert(name.to_string(), Value::from(path.to_bytes_with_null().to_vec())));
 }
 
 #[ffi_export]
