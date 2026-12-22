@@ -1,0 +1,16 @@
+name: CI zlib
+on:
+  push:
+    branches: [ci-zlib]
+permissions:
+  contents: read
+jobs:
+  zlib:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    steps:
+      - run: |
+          ls -la /usr/include/zlib.h || echo "NO ZLIB HEADER"; dpkg -l | grep zlib || true
