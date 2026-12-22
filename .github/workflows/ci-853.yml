@@ -24,7 +24,7 @@ jobs:
           exit "${PIPESTATUS[0]}"
         shell: bash {0}
   mac:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - name: Test PlatformServices
