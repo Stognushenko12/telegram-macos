@@ -1,0 +1,49 @@
+name: CI 771b
+on:
+  push:
+    branches: [ci-771b]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-771b
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    steps:
+      - name: Portable targets
+        run: |
+          git clone -q --depth 1 --branch check-771b https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1 && cd packages/DocumentXPC
+          cat >> Package.swift <<'T'
+          package.dependencies = []
+          package.products.removeAll()
+          package.targets.removeAll { !["DocumentRecords", "DocumentContactCore", "DocumentTextCore", "DocumentRecordsTests", "DocumentTextCoreTests"].contains($0.name) }
+          T
+          swift test
+        shell: bash {0}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Sources
+        run: |
+          xcodebuild -version; swift --version
+          git clone -q --depth 1 --branch check-771b --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          git submodule update --init --depth 1 -- submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- submodules/libphonenumber
+      - name: Portable targets
+        run: |
+          swift test --package-path repo/packages/DocumentXPC --filter 'DocumentRecordsTests|DocumentTextCoreTests'
+        shell: bash {0}
+      - name: Markdown HTML and sanitization
+        run: |
+          swift test --package-path repo/packages/DocumentXPC --filter 'DocumentPortableHTMLTests|DocumentSanitizedTextTests|DocumentExternalPreviewTests|DocumentNightThreeTests|DocumentMarkdownTests|DocumentMarkdownFidelityTests'
+        shell: bash {0}
