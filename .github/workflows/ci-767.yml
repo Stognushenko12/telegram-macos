@@ -6,32 +6,54 @@ on:
 permissions:
   contents: read
 
+env:
+  IOS: 99f0824af4da32e73a74baf66a0f438e5d11f9a0
+
 jobs:
-  fixtures:
+  linux:
     runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    timeout-minutes: 15
+    container: swift:6.4.4-noble
+    timeout-minutes: 30
     steps:
-      - name: Generate
+      - name: Packages
+        run: apt-get -qq update && apt-get -qq install -y make nasm pkg-config libvpx-dev libopus-dev libdav1d-dev zlib1g-dev libbz2-dev ffmpeg >/dev/null && dpkg -l libvpx-dev libopus-dev libdav1d-dev | tail -3
+      - id: cache
+        uses: actions/cache/restore@v4
+        with: { path: /opt/ffmpeg, key: ffmpeg-8.1.4-linux-1 }
+      - name: Vendored FFmpeg
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          apt-get -qq update >/dev/null && apt-get -qq install -y ffmpeg python3 >/dev/null
-          ffmpeg -version | head -1
-          python3 - <<'PY'
-          w,h,n=16,16,10
-          with open('/tmp/source.yuv','wb') as f:
-              for i in range(n):
-                  f.write(bytes((16+i*20+x+y*2)%236 for y in range(h) for x in range(w)))
-                  f.write(bytes([90+i])*(w*h//4)); f.write(bytes([160-i])*(w*h//4))
-          PY
-          raw="-f rawvideo -pixel_format yuv420p -video_size 16x16 -framerate 10 -i /tmp/source.yuv"
-          flags="-map_metadata -1 -fflags +bitexact -flags:v +bitexact"
-          ffmpeg -v error -y $raw -c:v libvpx-vp9 -lossless 1 -g 5 -keyint_min 5 -auto-alt-ref 0 -lag-in-frames 0 $flags /tmp/vp9.webm
-          ffmpeg -v error -y $raw -c:v libvpx -crf 10 -b:v 100k $flags /tmp/vp8.webm
-          ffmpeg -v error -y $raw -c:v mpeg4 -q:v 5 $flags /tmp/mpeg4.avi
-          for f in vp9.webm vp8.webm mpeg4.avi; do
-            echo "FILE $f $(stat -c %s /tmp/$f) $(sha256sum < /tmp/$f | cut -c1-16)"
-            ffprobe -v error -show_entries packet=pts,duration,flags,size -of csv=p=0 /tmp/$f | tr '\n' ' '; echo
-            echo "B64 $(base64 -w0 /tmp/$f)"
-          done
-          ffmpeg -v error -i /tmp/vp9.webm -f rawvideo - | cmp - /tmp/source.yuv && echo VP9 LOSSLESS
+          set -e
+          git clone -q --filter=blob:none --no-checkout --depth 1 https://github.com/TelegramMessenger/Telegram-iOS /tmp/ios && cd /tmp/ios
+          git fetch -q --depth 1 --filter=blob:none origin $IOS
+          git sparse-checkout set submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4 && git checkout -q $IOS
+          mkdir /tmp/b && cd /tmp/b
+          /tmp/ios/submodules/ffmpeg/Sources/FFMpeg/ffmpeg-8.1.4/configure --prefix=/opt/ffmpeg --disable-programs --disable-doc --enable-pic --disable-all --disable-everything --disable-debug \
+            --enable-avcodec --enable-swresample --enable-avformat --enable-libopus --enable-libvpx --enable-libdav1d \
+            --enable-bsf=aac_adtstoasc,vp9_superframe,h264_mp4toannexb \
+            --enable-decoder=mjpeg,mjpegb,prores,mpeg4,h264,libvpx_vp9,hevc,libopus,mp3,aac,flac,pcm_s16le,pcm_s24le,pcm_f32le,vorbis,libdav1d \
+            --enable-demuxer=aac,mov,m4v,mp3,ogg,libopus,flac,wav,aiff,matroska,mpegts \
+            --enable-parser=aac,h264,mp3,libopus --enable-protocol=file --extra-cflags=-DCONFIG_SAFE_BITSTREAM_READER=1 > /tmp/configure.log 2>&1 || { tail -20 /tmp/configure.log; exit 1; }
+          make -j4 install > /tmp/make.log 2>&1 || { grep -i error /tmp/make.log | head; exit 1; }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with: { path: /opt/ffmpeg, key: ffmpeg-8.1.4-linux-1 }
+      - name: Test
+        shell: bash
+        run: |
+          set -e
+          git clone -q --depth 1 --branch check-767 https://github.com/Stognushenko12/telegram-macos.git repo
+          mkdir -p repo/core-xprojects/FFmpeg/build && ln -s /opt/ffmpeg repo/core-xprojects/FFmpeg/build/ffmpeg
+          cd repo/packages/MediaDecodeXPC
+          grep -oE 'forbiddenIVF = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/f.ivf
+          grep -oE 'forbiddenVP8 = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/f.webm
+          for f in /tmp/f.ivf /tmp/f.webm; do echo "stock ffmpeg reads $f: $(ffmpeg -v error -i $f -f rawvideo - | wc -c) bytes"; done
+          printf '%s\n' 'let portable = ["MediaDecodeValidation", "MediaDecodeSession", "MediaDecodeSessionTests"]' 'package.targets.removeAll { !portable.contains($0.name) }' 'package.products = []' 'package.dependencies = []' >> Package.swift
+          set +e
+          swift test > /tmp/t.log 2>&1; code=$?
+          grep -E "error:|warning:.*MediaDecode|Executed|' (failed|passed)|undefined" /tmp/t.log | sort -u | head -60; tail -5 /tmp/t.log
+          [ $code = 0 ] || { tail -40 /tmp/t.log; exit $code; }
+          echo "== address sanitizer"
+          ASAN_OPTIONS=detect_leaks=1 swift test --sanitize=address --scratch-path /tmp/asan > /tmp/a.log 2>&1; code=$?
+          grep -E "error:|Executed|ERROR|SUMMARY" /tmp/a.log | sort -u | head; exit $code
