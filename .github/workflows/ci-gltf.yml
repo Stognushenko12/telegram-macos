@@ -46,15 +46,16 @@ jobs:
           var bytes = Data()
           for v: Float in [0, 0, 0, 1, 0, 0, 0, 1, 0] { for i in 0 ..< 4 { bytes.append(UInt8(truncatingIfNeeded: v.bitPattern >> UInt32(i * 8))) } }
           let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0])
-          func file(_ extra: String) -> Data {
-              let mesh = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0"
+          func file(_ extra: String, textured: Bool) -> Data {
+              let prim = textured ? "{\"attributes\":{\"POSITION\":0},\"material\":0}" : "{\"attributes\":{\"POSITION\":0}}"
+              let mesh = "\"meshes\":[{\"primitives\":[" + prim + "]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0"
               let accessors = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":1,\"byteLength\":12}]"
               let buffers = "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64," + bytes.base64EncodedString() + "\"},{\"byteLength\":12,\"uri\":\"data:application/octet-stream;base64," + png.base64EncodedString() + "\"}]"
               return Data(("{\"asset\":{\"version\":\"2.0\"}," + mesh + "," + accessors + "," + buffers + extra + "}").utf8)
           }
-          let plain = try GLTFImporter.payload(from: file(""), options: .plugin)
+          let plain = try GLTFImporter.payload(from: file("", textured: false), options: .plugin)
           print("TRIANGLE", plain.meshes.count, plain.meshes[0].positions, plain.meshes[0].indices, plain.textures.count)
-          let textured = try GLTFImporter.payload(from: file(",\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,1],\"baseColorTexture\":{\"index\":0}}}],\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":1,\"mimeType\":\"image/png\"}]"), options: .plugin)
+          let textured = try GLTFImporter.payload(from: file(",\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,1],\"baseColorTexture\":{\"index\":0}}}],\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":1,\"mimeType\":\"image/png\"}]", textured: true), options: .plugin)
           print("COLOR", textured.materials[0].color, textured.materials[0].texture, textured.materials[0].isDoubleSided, textured.textures.count)
           S
           swift run Use > /tmp/u.log 2>&1; code=$?
