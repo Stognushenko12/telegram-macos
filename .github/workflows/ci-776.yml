@@ -42,6 +42,13 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
+      - name: Swift 6.4.4
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/swift.pkg" https://download.swift.org/swift-6.4.4-release/xcode/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-osx.pkg
+          installer -pkg "$RUNNER_TEMP/swift.pkg" -target CurrentUserHomeDirectory
+          id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$HOME/Library/Developer/Toolchains/swift-6.4.4-RELEASE.xctoolchain/Info.plist")"
+          echo "TOOLCHAINS=$id" >> "$GITHUB_ENV"
+          TOOLCHAINS="$id" swift --version
       - name: Test the asset targets on macOS
         shell: bash
         run: |
@@ -61,4 +68,4 @@ jobs:
         shell: bash
         run: |
           cd loom && git checkout -q Package.swift
-          swift build --target LoomTools 2>&1 | grep -E 'error:|complete' | head
+          swift build --target LoomTools 2>&1 | grep -B4 -E 'error:|complete' | head -20
