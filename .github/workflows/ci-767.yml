@@ -250,6 +250,7 @@ jobs:
           cp /tmp/Package.swift repo/packages/MediaDecodeXPC/Package.swift
           grep -E "error:|Executed|' (failed|passed|skipped)" /tmp/s.log | sort -u | cut -c1-300 | head -80
           [ $scode = 0 ] || { tail -40 /tmp/s.log | cut -c1-400; exit $scode; }
+          set -e
           mkdir -p repo/tools/tests/video-playback/fixtures
           cat > /tmp/make_fixtures.swift << 'EOF'
           import AVFoundation
@@ -275,7 +276,7 @@ jobs:
             var frame = 0
             var sample = 0
             let framesPerPacket = 1024
-            let deadline = Date().addingTimeInterval(20)
+            let deadline = Date().addingTimeInterval(90)
             while frame < 90 || sample < 44100 * 3 {
               if Date() > deadline { throw NSError(domain: "fixture", code: 4) }
               var progressed = false
@@ -324,7 +325,8 @@ jobs:
           /tmp/make_fixtures "$GITHUB_WORKSPACE/repo/tools/tests/video-playback/fixtures"
           ls -l repo/tools/tests/video-playback/fixtures
           echo "== package tests"
-          swift test --package-path repo/packages/MediaDecodeXPC > /tmp/p.log 2>&1; pcode=$?
+          set +e
+          swift test --package-path repo/packages/MediaDecodeXPC -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000 > /tmp/p.log 2>&1; pcode=$?
           grep -E "error:|Executed|' (failed|passed|skipped)|XCTSkip" /tmp/p.log | sort -u | cut -c1-300 | head -160
           if [ $pcode != 0 ]; then
             tail -80 /tmp/p.log | cut -c1-400
@@ -337,7 +339,7 @@ jobs:
             cp "$PREFIX/lib/"libopus* loom/core-xprojects/libopus/build/libopus/lib/
             cp "$PREFIX/lib/"libdav1d* loom/core-xprojects/dav1d/build/dav1d/lib/
             cp repo/tools/tests/video-playback/fixtures/* loom/tools/tests/video-playback/fixtures/
-            swift test --package-path loom/packages/MediaDecodeXPC > /tmp/l.log 2>&1; lcode=$?
+            swift test --package-path loom/packages/MediaDecodeXPC -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000 > /tmp/l.log 2>&1; lcode=$?
             echo "loom package exit $lcode"
             grep -E "error:|Executed|' (failed|passed|skipped)|XCTSkip" /tmp/l.log | sort -u | cut -c1-300 | head -160
             tail -40 /tmp/l.log | cut -c1-400
