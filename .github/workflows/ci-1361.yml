@@ -1,0 +1,61 @@
+name: CI 1361
+on:
+  push:
+    branches: [ci-1361]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Test lint-swift-size
+        run: |
+          git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          python3 -B tools/tests/test_lint_swift_size.py -v
+          python3 -B tools/lint-swift-size --json > /tmp/size.json
+          python3 - <<'PY'
+          import json
+          report = json.load(open("/tmp/size.json"))
+          assert report["total"] > 0, report
+          print("linux total", report["total"])
+          PY
+        shell: bash {0}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Test non-ASCII checkout
+        shell: bash
+        run: |
+          python --version || py -3 --version
+          git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git repo
+          PY=python
+          command -v python >/dev/null || PY="py -3"
+          $PY -B repo/tools/tests/test_lint_swift_size.py -v
+          mv repo "Проект"
+          mkdir -p "Проект/sub"
+          cd "Проект/sub"
+          export PYTHONUTF8=0
+          $PY -B ../tools/lint-swift-size --json > /tmp/size.json
+          $PY - <<'PY'
+          import json
+          report = json.load(open("/tmp/size.json"))
+          assert report["total"] > 0, report
+          print("windows total", report["total"])
+          PY
+      - name: Test CP1251 subdirectory
+        shell: pwsh
+        run: |
+          chcp 1251
+          $env:PYTHONUTF8 = "0"
+          python -c "import locale,sys; print(sys.version); print(locale.getpreferredencoding(False)); print('utf8', sys.flags.utf8_mode)"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\cp1251" | Out-Null
+          git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git "$env:RUNNER_TEMP\cp1251\Проект"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\cp1251\Проект\sub" | Out-Null
+          Set-Location "$env:RUNNER_TEMP\cp1251\Проект\sub"
+          python -B ..\tools\lint-swift-size --json | Out-File -Encoding utf8 "$env:RUNNER_TEMP\size-1251.json"
+          python -c "import json,os; p=os.environ['RUNNER_TEMP']+r'\size-1251.json'; d=json.load(open(p, encoding='utf-8-sig')); assert d['total']>0; print('cp1251 total', d['total'])"
