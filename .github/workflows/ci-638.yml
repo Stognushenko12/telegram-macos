@@ -1,0 +1,74 @@
+name: CI 638
+on:
+  push:
+    branches: [ci-638]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Test portable particle simulation
+        run: |
+          git clone -q --depth 1 --branch check-638 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log -1 --format='%H %an %cn %s'
+          mkdir -p /tmp/particles/Sources/Particles /tmp/particles/Tests/ParticlesTests
+          cp packages/LockdownMode/Sources/LockdownDialogs/ConfirmationParticles.swift /tmp/particles/Sources/Particles/
+          cp packages/LockdownMode/Tests/LockdownDialogsTests/ConfirmationParticlesTests.swift /tmp/particles/Tests/ParticlesTests/
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('/tmp/particles/Tests/ParticlesTests/ConfirmationParticlesTests.swift')
+          text = path.read_text().replace('@testable import LockdownDialogs', '@testable import Particles')
+          marker = '    func testConfirmationStaysUsableWithoutDrawingParticles()'
+          text = text[:text.index(marker)] + '}\n'
+          path.write_text(text)
+          Path('/tmp/particles/Package.swift').write_text('''// swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(
+              name: "Particles",
+              targets: [
+                  .target(name: "Particles"),
+                  .testTarget(name: "ParticlesTests", dependencies: ["Particles"]),
+              ]
+          )
+          ''')
+          PY
+          cd /tmp/particles
+          swift --version
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Test LockdownDialogs
+        env:
+          PARTICLE_SNAPSHOT_DIR: /tmp/particle-snapshots
+        run: |
+          git clone -q --branch check-638 --single-branch https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log -1 --format='%H %an %cn %s'
+          xcodebuild -version
+          swift --version
+          git submodule update --init --depth 1 -- packages/Loom
+          mkdir -p "$PARTICLE_SNAPSHOT_DIR"
+          swift test --package-path packages/LockdownMode --filter 'ConfirmationParticle|LockdownConfirmationSlider' 2>&1 | tee /tmp/test.log | tail -120
+          status=${PIPESTATUS[0]}
+          grep -E 'particle comparison|Executed|passed|failed|error:' /tmp/test.log || true
+          ls -la "$PARTICLE_SNAPSHOT_DIR" | head -50
+          exit "$status"
+        shell: bash {0}
+      - name: Upload snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: particle-snapshots
+          path: /tmp/particle-snapshots
+          if-no-files-found: ignore
