@@ -1,0 +1,40 @@
+name: CI 625
+on:
+  push:
+    branches: [ci-625]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Restore build
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/InstantPageTextStyle/.build
+          key: linux-625-${{ github.sha }}
+          restore-keys: linux-625-
+      - name: Test Instant Page text styles
+        run: |
+          git clone -q --depth 1 --branch check-625 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          mkdir -p /tmp/InstantPageTextStyle/Sources/InstantPageTextStyle /tmp/InstantPageTextStyle/Tests/InstantPageTextStyleTests
+          cp packages/InstantPageRendering/Sources/InstantPageRendering/InstantPageTextStyle.swift /tmp/InstantPageTextStyle/Sources/InstantPageTextStyle/
+          printf 'public struct InstantPageTextAnchorItem {\n    public let name: String\n    public let empty: Bool\n}\n' > /tmp/InstantPageTextStyle/Sources/InstantPageTextStyle/InstantPageTextAnchorItem.swift
+          cp packages/InstantPageRendering/Tests/InstantPageRenderingTests/InstantPageTextStyleTests.swift /tmp/InstantPageTextStyle/Tests/InstantPageTextStyleTests/
+          sed -i 's/@testable import InstantPageRendering/@testable import InstantPageTextStyle/' /tmp/InstantPageTextStyle/Tests/InstantPageTextStyleTests/InstantPageTextStyleTests.swift
+          printf '%s\n' '// swift-tools-version:5.9' 'import PackageDescription' 'let package = Package(' '    name: "InstantPageTextStyle",' '    targets: [' '        .target(name: "InstantPageTextStyle"),' '        .testTarget(name: "InstantPageTextStyleTests", dependencies: ["InstantPageTextStyle"]),' '    ]' ')' > /tmp/InstantPageTextStyle/Package.swift
+          swift --version
+          swift test --package-path /tmp/InstantPageTextStyle 2>&1 | tee /tmp/test.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: Save build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/InstantPageTextStyle/.build
+          key: linux-625-${{ github.sha }}
