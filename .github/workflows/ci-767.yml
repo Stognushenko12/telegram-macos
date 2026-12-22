@@ -48,50 +48,123 @@ jobs:
           cd repo/packages/MediaDecodeXPC
           grep -oE 'forbiddenIVF = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/f.ivf
           grep -oE 'forbiddenVP8 = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/f.webm
+          grep -oE 'losslessVP9 = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/clip.webm
           for f in /tmp/f.ivf /tmp/f.webm; do echo "stock ffmpeg reads $f: $(ffmpeg -v error -i $f -f rawvideo - | wc -c) bytes"; done
+          ffmpeg -y -v error -f lavfi -i color=c=black:s=16x16:d=0.2 -c:v libx264 -pix_fmt yuv420p /tmp/clip.mp4
           printf '%s\n' 'let portable = ["MediaDecodeValidation", "MediaDecodeSession", "MediaDecodeSessionTests"]' 'package.targets.removeAll { !portable.contains($0.name) }' 'package.products = []' 'package.dependencies = []' >> Package.swift
           set +e
           swift test -Xlinker -Bsymbolic > /tmp/t.log 2>&1; code=$?
           grep -E "error:|warning:.*MediaDecode|Executed|' (failed|passed)|undefined" /tmp/t.log | sort -u | cut -c1-300 | head -60
           [ $code = 0 ] || { tail -30 /tmp/t.log | cut -c1-400; exit $code; }
-          echo "== address sanitizer"
-          export LSAN_OPTIONS=fast_unwind_on_malloc=0:malloc_context_size=30:print_suppressions=1
-          ASAN_OPTIONS=detect_leaks=1 swift test -Xlinker -Bsymbolic --sanitize=address --scratch-path /tmp/asan > /tmp/a.log 2>&1; code=$?
-          grep -E "error:|Executed" /tmp/a.log | sort -u
-          echo "== leak log"
-          awk '/LeakSanitizer|Direct leak|Indirect leak|SUMMARY:|#[0-9]+ 0x|leak of |Suppressions used/' /tmp/a.log
-          echo "== leak log end"
-          echo "== ffmpeg probe"
-          grep -oE 'losslessVP9 = "[^"]+' Tests/MediaDecodeSessionTests/*.swift | cut -d'"' -f2 | base64 -d > /tmp/clip.webm
-          cat > /tmp/ffmpeg_probe.c << 'EOF'
-          #include <libavformat/avformat.h>
-          #include <libavcodec/avcodec.h>
+          echo "== session asan"
+          cat > /tmp/session_asan.c << 'EOF'
+          #include "MediaDecodeSession.h"
+          #include <fcntl.h>
+          #include <stdint.h>
           #include <stdio.h>
-          int main(int argc, char **argv) {
-            AVFormatContext *format = NULL;
-            if (avformat_open_input(&format, argv[1], NULL, NULL) < 0) return 1;
-            avformat_find_stream_info(format, NULL);
-            if (format->nb_streams > 0) {
-              const AVCodec *codec = avcodec_find_decoder(format->streams[0]->codecpar->codec_id);
-              AVCodecContext *ctx = codec ? avcodec_alloc_context3(codec) : NULL;
-              if (ctx) {
-                avcodec_parameters_to_context(ctx, format->streams[0]->codecpar);
-                avcodec_open2(ctx, codec, NULL);
-                avcodec_free_context(&ctx);
-              }
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+          static int32_t read_all(void *context, int64_t offset, MDInputSink *sink, int32_t count) {
+            const uint8_t *bytes = context;
+            int64_t size = ((const int64_t *)bytes)[0];
+            const uint8_t *data = bytes + 8;
+            if (offset < 0 || offset > size) return -1;
+            int32_t length = count;
+            if (offset + length > size) length = (int32_t)(size - offset);
+            return MDInputSinkWriteBytes(sink, data, size, offset, length);
+          }
+          static uint8_t *load(const char *path, int64_t *size) {
+            FILE *file = fopen(path, "rb");
+            if (!file) return NULL;
+            fseek(file, 0, SEEK_END);
+            long n = ftell(file);
+            fseek(file, 0, SEEK_SET);
+            uint8_t *block = malloc((size_t)n + 8);
+            if (!block) { fclose(file); return NULL; }
+            ((int64_t *)block)[0] = n;
+            if (fread(block + 8, 1, (size_t)n, file) != (size_t)n) { free(block); fclose(file); return NULL; }
+            fclose(file);
+            *size = n;
+            return block;
+          }
+          static int decode_fd(const char *path, int video) {
+            int fd = open(path, O_RDONLY);
+            if (fd < 0) return 1;
+            MDSessionOptions options;
+            memset(&options, 0, sizeof(options));
+            options.video = video;
+            MDSession *session = MDSessionOpenFile(fd, &options);
+            close(fd);
+            if (!session) return 0;
+            MDSessionFrame frame;
+            int frames = 0;
+            while (MDSessionRead(session, &frame) == MDDecodeFrame && frames < 64) frames++;
+            MDSessionSeek(session, 0, 1000);
+            MDSessionRead(session, &frame);
+            MDSessionClose(session);
+            return 0;
+          }
+          int main(void) {
+            decode_fd("/tmp/clip.webm", 1);
+            decode_fd("/tmp/f.webm", 1);
+            decode_fd("/tmp/f.ivf", 1);
+            decode_fd("/tmp/clip.webm", 0);
+            decode_fd("/tmp/clip.mp4", 1);
+            FILE *wave = fopen("/tmp/clip.wav", "wb");
+            unsigned char hdr[44] = {0};
+            memcpy(hdr, "RIFF", 4); memcpy(hdr + 8, "WAVEfmt ", 8); memcpy(hdr + 36, "data", 4);
+            hdr[4] = 36 + 64; hdr[16] = 16; hdr[20] = 1; hdr[22] = 2; hdr[24] = 0x44; hdr[25] = 0xac; hdr[28] = 0x10; hdr[29] = 0xb1; hdr[32] = 4; hdr[34] = 16; hdr[40] = 64;
+            fwrite(hdr, 1, 44, wave);
+            unsigned char pcm[64]; memset(pcm, 1, 64); fwrite(pcm, 1, 64, wave); fclose(wave);
+            decode_fd("/tmp/clip.wav", 0);
+            int fd = open("/tmp/clip.webm", O_RDONLY);
+            MDMediaTiming timing;
+            MDProbeTiming(fd, &timing);
+            close(fd);
+            fd = open("/tmp/clip.mp4", O_RDONLY);
+            MDProbeTiming(fd, &timing);
+            close(fd);
+            int64_t size = 0;
+            uint8_t *webm = load("/tmp/clip.webm", &size);
+            uint8_t *mp4 = load("/tmp/clip.mp4", &size);
+            MDSessionOptions options;
+            memset(&options, 0, sizeof(options));
+            options.video = 1;
+            if (webm) {
+              MDSession *session = MDSessionOpenInput(webm, ((int64_t *)webm)[0], read_all, &options);
+              if (session) { MDSessionFrame frame; MDSessionRead(session, &frame); MDSessionClose(session); }
+              session = MDSessionOpenThumbnailInput(webm, ((int64_t *)webm)[0], read_all, NULL, &options);
+              if (session) MDSessionClose(session);
+              free(webm);
             }
-            avformat_close_input(&format);
+            if (mp4) {
+              MDSession *session = MDSessionOpenThumbnailInput(mp4, ((int64_t *)mp4)[0], read_all, NULL, &options);
+              if (session) {
+                MDSessionFrame frame;
+                MDSessionRead(session, &frame);
+                MDSessionClose(session);
+              }
+              free(mp4);
+            }
             return 0;
           }
           EOF
-          clang -fsanitize=address -g -I/opt/ffmpeg/include /tmp/ffmpeg_probe.c -L/opt/ffmpeg/lib -lavformat -lavcodec -lavutil -lswresample -lvpx -lopus -ldav1d -lz -lbz2 -lm -lpthread -o /tmp/ffmpeg_probe
-          ASAN_OPTIONS=detect_leaks=1 /tmp/ffmpeg_probe /tmp/clip.webm > /tmp/p.log 2>&1; pcode=$?
-          echo "ffmpeg probe exit $pcode"
-          awk '/LeakSanitizer|Direct leak|Indirect leak|SUMMARY:|#[0-9]+ 0x|leak of /' /tmp/p.log
-          echo "== ffmpeg probe end"
-          echo "== empty asan main"
-          printf 'int main(void){return 0;}\n' > /tmp/empty.c
-          clang -fsanitize=address -g /tmp/empty.c -o /tmp/empty
-          ASAN_OPTIONS=detect_leaks=1 /tmp/empty > /tmp/e.log 2>&1; echo "empty exit $?"
-          cat /tmp/e.log
+          clang -fsanitize=address -g -ISources/MediaDecodeSession/include -I/opt/ffmpeg/include /tmp/session_asan.c Sources/MediaDecodeSession/MediaDecodeSession.c Sources/MediaDecodeSession/MediaDecodeTiming.c -L/opt/ffmpeg/lib -lavformat -lavcodec -lswresample -lavutil -lvpx -lopus -ldav1d -lz -lbz2 -lm -lpthread -Bsymbolic -o /tmp/session_asan
+          ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=fast_unwind_on_malloc=0:malloc_context_size=30 /tmp/session_asan > /tmp/s.log 2>&1; scode=$?
+          echo "session asan exit $scode"
+          cat /tmp/s.log
+          [ $scode = 0 ] || exit $scode
+          echo "== dummy xctest asan"
+          mkdir -p /tmp/dummy/Tests/DummyTests
+          printf '%s\n' '// swift-tools-version:5.5' 'import PackageDescription' 'let package = Package(name: "Dummy", targets: [.testTarget(name: "DummyTests")])' > /tmp/dummy/Package.swift
+          printf '%s\n' 'import XCTest' 'final class DummyTests: XCTestCase { func testOne() {} }' > /tmp/dummy/Tests/DummyTests/DummyTests.swift
+          (cd /tmp/dummy && ASAN_OPTIONS=detect_leaks=1 swift test --sanitize=address) > /tmp/d.log 2>&1; dcode=$?
+          echo "dummy xctest exit $dcode"
+          awk '/LeakSanitizer|Direct leak|SUMMARY:|swift_slowAlloc|XCTest/' /tmp/d.log | head -20
+          echo "== swift sanitizer"
+          printf '%s\n' 'leak:swift_slowAlloc' 'leak:swift_allocObject' > /tmp/lsan.supp
+          ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=/tmp/lsan.supp:print_suppressions=1 swift test -Xlinker -Bsymbolic --sanitize=address --scratch-path /tmp/asan > /tmp/a.log 2>&1; code=$?
+          grep -E "error:|Executed|LeakSanitizer|SUMMARY:|Suppressions used" /tmp/a.log | sort -u
+          awk '/LeakSanitizer|Direct leak|Indirect leak|SUMMARY:|#[0-9]+ 0x|leak of /' /tmp/a.log
           exit $code
