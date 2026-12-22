@@ -1,0 +1,70 @@
+name: CI displays
+on:
+  push:
+    branches: [ci-displays]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          git clone -q --depth 1 --branch windows-displays https://github.com/Stognushenko12/Loom.git loom; cd loom/Devkit/gpui
+          cargo metadata --format-version 1 > /dev/null; git diff --stat; mkdir -p $GITHUB_WORKSPACE/lock; cp Cargo.lock $GITHUB_WORKSPACE/lock/
+          cargo metadata --locked --format-version 1 > /dev/null && echo "lock is complete"
+      - uses: actions/upload-artifact@v4
+        with: { name: lock, path: lock }
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 80
+    steps:
+      - shell: bash
+        run: |
+          git config --global core.longpaths true
+          git clone -q --depth 1 --branch windows-displays https://github.com/Stognushenko12/Loom.git loom
+          git clone -q --depth 1 --no-checkout --filter=blob:none --branch loom https://github.com/TelegramMessenger/telegram-macos.git services
+          cd services; git sparse-checkout set packages/PlatformServices; git checkout -q
+      - name: Swift
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\swift.exe" https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe
+          Start-Process -Wait "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install','/quiet','/norestart'
+          foreach ($scope in 'Machine','User') {
+            [Environment]::GetEnvironmentVariable('Path', $scope) -split ';' | Where-Object { $_ -match 'Swift' } | ForEach-Object { $_ >> $env:GITHUB_PATH }
+            $sdk = [Environment]::GetEnvironmentVariable('SDKROOT', $scope); if ($sdk) { "SDKROOT=$sdk" >> $env:GITHUB_ENV }
+          }
+      - uses: actions/cache/restore@v4
+        id: host
+        with:
+          path: |
+            loom/Devkit/gpui/target/release/loom_gpui.dll
+            loom/Devkit/gpui/target/release/loom_gpui.lib
+          key: host-win-${{ hashFiles('loom/Devkit/gpui/src/**', 'loom/Devkit/gpui/Cargo.toml') }}
+      - name: Host library
+        if: steps.host.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cd loom/Devkit/gpui
+          cargo rustc --release --lib --crate-type cdylib --features desktop 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -50
+          cp target/release/loom_gpui.dll.lib target/release/loom_gpui.lib; ls -la target/release/*.dll
+      - uses: actions/cache/save@v4
+        if: steps.host.outputs.cache-hit != 'true'
+        with:
+          path: |
+            loom/Devkit/gpui/target/release/loom_gpui.dll
+            loom/Devkit/gpui/target/release/loom_gpui.lib
+          key: ${{ steps.host.outputs.cache-primary-key }}
+      - name: Swift tests
+        shell: bash
+        run: |
+          cd services/packages/PlatformServices
+          mkdir -p Sources/GraphicsStandIn
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
+          sed -i 's/^import CoreGraphics\r\?$/import GraphicsStandIn/' Sources/PlatformServices/*.swift
+          sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
+          export LOOM_PLATFORM_SERVICES=$(cygpath -m "$PWD") LOOM_HOST_CAPTURE=0
+          cd $(cygpath -u "$GITHUB_WORKSPACE")/loom/Devkit/desktop
+          export PATH=$PWD/../gpui/target/release:$PATH
+          swift test 2>&1 | grep -E 'error|smoke|Executed|Test Case.*(Screens|failed)|Build|Fatal' | tail -70
+          exit "${PIPESTATUS[0]}"
