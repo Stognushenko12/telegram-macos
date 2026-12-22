@@ -1,0 +1,118 @@
+name: CI 657
+on:
+  push:
+    branches: [ci-657]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-657
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - name: Lint and probe Linux
+        run: |
+          git clone -q --branch check-657 --single-branch --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git fetch -q --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git loom:refs/remotes/origin/loom
+          git log --oneline -1
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          python3 -B tools/lint-platform
+          python3 -B tools/lint-libraries
+          python3 -B tools/lint-native-ui --base origin/loom
+          python3 -B tools/lint-screen-registrations --ci
+          python3 -B tools/lint-swift-size --json > /tmp/size.json
+          python3 - <<'PY'
+          import json
+          data = json.load(open("/tmp/size.json"))
+          unit = data["units"]["packages/PeerInfoUI:sources"]
+          print("PeerInfoUI:sources", unit)
+          if unit > 16020:
+              raise SystemExit("PeerInfoUI:sources grew")
+          PY
+          python3 -B tools/lint-deps > /tmp/deps.log 2>&1 || true
+          tail -20 /tmp/deps.log
+          echo "=== PeerInfoUI"
+          if swift build --package-path packages/PeerInfoUI > /tmp/peer.log 2>&1; then echo "PeerInfoUI built on Linux"; exit 1; fi
+          echo peer_exit:nonzero
+          tail -20 /tmp/peer.log
+          echo "=== LoomTelegramCLI"
+          if swift build --package-path packages/LoomTelegramCLI --product loomc-telegram > /tmp/cli.log 2>&1; then echo "loomc-telegram built on Linux"; exit 1; fi
+          echo cli_exit:nonzero
+          tail -20 /tmp/cli.log
+          grep -E 'macOS|error:' /tmp/peer.log /tmp/cli.log | head -20
+        shell: bash {0}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - name: Swift 6.4.4
+        run: |
+          sw_vers; xcodebuild -version
+          curl -fsSL -o "$RUNNER_TEMP/swift.pkg" https://download.swift.org/swift-6.4.4-release/xcode/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-osx.pkg
+          pkgutil --check-signature "$RUNNER_TEMP/swift.pkg" | head -4
+          installer -pkg "$RUNNER_TEMP/swift.pkg" -target CurrentUserHomeDirectory
+          rm "$RUNNER_TEMP/swift.pkg"
+          id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$HOME/Library/Developer/Toolchains/swift-6.4.4-RELEASE.xctoolchain/Info.plist")"
+          echo "TOOLCHAINS=$id" >> "$GITHUB_ENV"
+          TOOLCHAINS="$id" swift --version
+      - name: Sources
+        run: |
+          git clone -q --branch check-657 --single-branch --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git fetch -q --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git loom:refs/remotes/upstream/loom
+          git submodule update --init --depth 1 -- packages/Loom
+          git log --oneline -1
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            repo/packages/LoomTelegram/.build
+            repo/packages/Loom/.build
+            repo/packages/LoomTelegramCLI/.build
+          key: ci-657-mac-${{ github.sha }}
+          restore-keys: ci-657-mac-
+      - name: Build Loom CLI
+        env:
+          LOOM_SWIFTPM_NATIVE: 1
+        run: |
+          cd repo
+          tools/loom/loom --print-bin-path > "$RUNNER_TEMP/bin" 2> "$RUNNER_TEMP/build.log" || { grep -E 'error' "$RUNNER_TEMP/build.log" | head -40; tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+          cat "$RUNNER_TEMP/bin"
+      - name: Check and test contact editor
+        env:
+          LOOM_SWIFTPM_NATIVE: 1
+        run: |
+          cd repo
+          tools/loom/loom check packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peerinfo.contact.loom
+          tools/loom/loom check packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peerinfo.contact.mock.loom
+          tools/loom/loom test packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peerinfo.contact.test.loom | tee "$RUNNER_TEMP/contact-test.txt"
+          tools/loom/loom test packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peerinfo.contact.test.loom --json | tee "$RUNNER_TEMP/contact-test.json"
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open(os.environ["RUNNER_TEMP"] + "/contact-test.json"))
+          print("json keys", sorted(data))
+          print("ok", data.get("ok"))
+          for key in ("tests", "cases", "results", "passed", "failed", "count"):
+              if key in data:
+                  value = data[key]
+                  print(key, len(value) if isinstance(value, list) else value)
+          if data.get("ok") is not True:
+              raise SystemExit(1)
+          PY
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            repo/packages/LoomTelegram/.build
+            repo/packages/Loom/.build
+            repo/packages/LoomTelegramCLI/.build
+          key: ci-657-mac-${{ github.sha }}
