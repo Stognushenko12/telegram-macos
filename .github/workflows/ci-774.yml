@@ -1,0 +1,101 @@
+name: CI 774
+on:
+  push:
+    branches: [ci-774]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 25
+    steps:
+      - name: Portable targets
+        run: |
+          git clone -q --depth 1 --branch check-774 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git submodule update --init --depth 1 -- submodules/libprisma submodules/regex || exit 1
+          cd packages/TelegramXPC
+          cat >> Package.swift <<'T'
+          package.dependencies = []
+          package.products.removeAll { $0.name != "CodeHighlightCore" }
+          package.targets.removeAll { !["CodeHighlightCore", "CodeHighlightNative", "CodeHighlightTokenizerCore", "CodeHighlightCoreTests"].contains($0.name) }
+          T
+          swift test 2>&1 | tail -60
+          a="${PIPESTATUS[0]}"
+          swift test -c release -Xswiftc -enable-testing 2>&1 | tail -20
+          exit $((a + PIPESTATUS[0]))
+        shell: bash {0}
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Sources
+        run: |
+          xcodebuild -version; swift --version
+          git clone -q --branch check-774 --single-branch --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git fetch -q --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git loom:refs/remotes/upstream/loom
+          git submodule update --init --depth 1 -- submodules/libprisma submodules/regex submodules/tlottie packages/Loom third-party/widget-sandbox third-party/twidget submodules/nova
+          git worktree add -q ../base "$(git merge-base HEAD upstream/loom)"
+          for s in libprisma regex; do rmdir ../base/submodules/$s; cp -R submodules/$s ../base/submodules/$s; done
+          cat > ../trim.txt <<'T'
+          package.dependencies = [.package(name: "BoundedInflate", path: "../BoundedInflate")]
+          package.products.removeAll { !$0.name.hasPrefix("CodeHighlight") }
+          package.targets.removeAll { !$0.name.hasPrefix("CodeHighlight") }
+          T
+      - name: Whole package
+        continue-on-error: true
+        run: |
+          swift build --build-tests --package-path repo/packages/TelegramXPC --scratch-path "$RUNNER_TEMP/full" > "$RUNNER_TEMP/full.log" 2>&1
+          code=$?
+          grep -E 'error|not found' "$RUNNER_TEMP/full.log" | sort -u | head -30; tail -5 "$RUNNER_TEMP/full.log"
+          exit $code
+        shell: bash {0}
+      - name: Current tokenizer on loom gives the expected Unicode spans
+        run: |
+          python3 - <<'P'
+          s = open('repo/packages/TelegramXPC/Tests/CodeHighlightCoreTests/CodeHighlightTokenizerTests.swift').read()
+          m = s[s.index('    func testUnicodeSnippetKeepsItsSpans'):]
+          p = 'base/packages/TelegramXPC/Tests/CodeHighlightXPCTests/CodeHighlightTokenizerTests.swift'
+          b = open(p).read().rstrip()
+          assert b.endswith('}')
+          open(p, 'w').write(b[:-1] + '\n' + m)
+          P
+          cat trim.txt >> base/packages/TelegramXPC/Package.swift
+          swift test --package-path base/packages/TelegramXPC 2>&1 | grep -E "error|Test Case|Executed|skipped" | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: CodeHighlight tests, debug
+        if: always()
+        run: |
+          cat trim.txt >> repo/packages/TelegramXPC/Package.swift
+          swift test --package-path repo/packages/TelegramXPC 2>&1 | grep -E "error|warning: .*CodeHighlight|Test Case|Executed|skipped" | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: CodeHighlight tests, release
+        if: always()
+        run: |
+          swift test -c release -Xswiftc -enable-testing --package-path repo/packages/TelegramXPC 2>&1 | grep -E "error|Test Case|Executed|skipped" | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: Harness scripts
+        if: always()
+        run: |
+          failed=0
+          for tree in base repo; do for h in watchdog fuzz; do
+            echo "== $tree $h"
+            bash $tree/packages/TelegramXPC/Harness/CodeHighlight/run-$h-harness.sh "$RUNNER_TEMP/h-$tree-$h" > "$RUNNER_TEMP/h.log" 2>&1 || { echo "FAILED $tree $h"; [ $tree = repo ] && failed=1; }
+            tail -25 "$RUNNER_TEMP/h.log"
+          done; done
+          exit $failed
+        shell: bash {0}
+      - name: App colour checks
+        if: always()
+        run: |
+          failed=0
+          for tree in base repo; do echo "== $tree"; python3 -B $tree/tools/tests/code-highlight-app.py --scratch "$RUNNER_TEMP/app-$tree" 2>&1 | tail -12; [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAILED $tree"; [ $tree = repo ] && failed=1; }; done
+          exit $failed
+        shell: bash {0}
