@@ -185,19 +185,19 @@ jobs:
           swift --version
           PREFIX="$GITHUB_WORKSPACE/deps"
           mkdir -p "$PREFIX" /tmp/src
-          curl -fsSL -o /tmp/nasm.tar.xz https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz
+          curl -fsSL --retry 3 --max-time 120 -o /tmp/nasm.tar.xz https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz
           tar -C /tmp/src -xf /tmp/nasm.tar.xz
           cd /tmp/src/nasm-2.16.03 && ./configure --prefix="$PREFIX" && make -j4 && make install
           export PATH="$PREFIX/bin:$PATH"
-          curl -fsSL -o /tmp/pkg-config.tgz https://pkgconfig.freedesktop.org/releases/pkg-config-0.29.2.tar.gz
+          curl -fsSL --retry 3 --max-time 120 -o /tmp/pkg-config.tgz https://pkgconfig.freedesktop.org/releases/pkg-config-0.29.2.tar.gz
           tar -C /tmp/src -xf /tmp/pkg-config.tgz
           cd /tmp/src/pkg-config-0.29.2 && ./configure --prefix="$PREFIX" --with-internal-glib && make -j4 && make install
           git clone -q --depth 1 --branch v1.15.0 https://github.com/webmproject/libvpx.git /tmp/src/libvpx
           cd /tmp/src/libvpx && ./configure --prefix="$PREFIX" --disable-examples --disable-tools --disable-docs --disable-unit-tests --enable-pic --disable-vp8 --enable-vp9 --as=nasm && make -j4 && make install
-          curl -fsSL -o /tmp/opus.tgz https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+          curl -fsSL --retry 3 --max-time 120 -o /tmp/opus.tgz https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
           tar -C /tmp/src -xf /tmp/opus.tgz
           cd /tmp/src/opus-1.5.2 && ./configure --prefix="$PREFIX" --disable-doc --disable-extra-programs --enable-pic && make -j4 && make install
-          python3 -m venv /tmp/py && /tmp/py/bin/pip install meson ninja
+          python3 -m venv /tmp/py && /tmp/py/bin/pip install --timeout 60 meson ninja
           export PATH="/tmp/py/bin:$PATH"
           git clone -q --depth 1 --branch 1.5.0 https://github.com/videolan/dav1d.git /tmp/src/dav1d
           meson setup /tmp/src/dav1d-build /tmp/src/dav1d --prefix="$PREFIX" --libdir=lib --default-library=static -Denable_tools=false -Denable_tests=false
