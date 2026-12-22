@@ -18,12 +18,108 @@ jobs:
         run: |
           git clone -q --filter=blob:none https://github.com/TelegramMessenger/Loom.git Loom && cd Loom && git checkout -q ${{ matrix.ref }}
           git log -1 --format='%h %s'
-          sed -i 's/"LoomWireBytes", /"LoomWireBytes", "LoomModelPayload", "LoomGLTF", /' Package.swift
-          grep -n 'portableTargets: Set' Package.swift
-          for t in LoomSIMD LoomModelPayload LoomGLTF; do
-            swift build --target $t > /tmp/$t.log 2>&1; echo "RESULT $t exit=$?"
-            grep -E 'error:' /tmp/$t.log | sed 's/^.*Loom\/Sources/Sources/' | sort -u | head -40
-          done
-          echo "== typecheck LoomGLTF without images"
-          for f in Sources/LoomGLTF/*.swift; do grep -HnE '^import (CoreGraphics|ImageIO)|CFGetTypeID|simd_(float|slerp|determinant|inverse)|\.inverse|matrix_identity' $f; done | wc -l
+          sed -i '/portableTargets: Set/s/"LoomWireBytes", /"LoomWireBytes", "LoomModelPayload", "LoomGLTF", /' Package.swift
+          build() { for t in LoomModelPayload LoomGLTF; do
+            swift build --target $t > /tmp/$t.log 2>&1; echo "RESULT $1 $t exit=$?"
+            grep -hE '^/.*error:' /tmp/$t.log | sed 's/^.*Loom\/Sources/Sources/' | sort -u | head -30
+          done; }
+          echo "== only the manifest opened"; build manifest
+          echo "== with trial matrices"
+          cat > /tmp/shim.swift <<'S'
+
+          #if !canImport(simd)
+          public struct simd_float3x3: Equatable, Sendable {
+              public var columns: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)
+              public init(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) { columns = (a, b, c) }
+              public init(_ q: simd_quatf) { self.init(q.act(SIMD3(1, 0, 0)), q.act(SIMD3(0, 1, 0)), q.act(SIMD3(0, 0, 1))) }
+              public static func == (a: Self, b: Self) -> Bool { a.columns.0 == b.columns.0 && a.columns.1 == b.columns.1 && a.columns.2 == b.columns.2 }
+              public static func * (m: Self, v: SIMD3<Float>) -> SIMD3<Float> { m.columns.0 * v.x + m.columns.1 * v.y + m.columns.2 * v.z }
+              public var transpose: Self {
+                  let (a, b, c) = columns
+                  return Self(SIMD3(a.x, b.x, c.x), SIMD3(a.y, b.y, c.y), SIMD3(a.z, b.z, c.z))
+              }
+              public var inverse: Self {
+                  let (a, b, c) = columns
+                  let d = simd_determinant(self)
+                  return Self(simd_cross(b, c) / d, simd_cross(c, a) / d, simd_cross(a, b) / d).transpose
+              }
+          }
+          public struct simd_float4x4: Equatable, Sendable {
+              public var columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+              public init(columns: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)) { self.columns = columns }
+              public subscript(i: Int) -> SIMD4<Float> { [columns.0, columns.1, columns.2, columns.3][i] }
+              public static func == (a: Self, b: Self) -> Bool { (0 ..< 4).allSatisfy { a[$0] == b[$0] } }
+              public static func * (m: Self, v: SIMD4<Float>) -> SIMD4<Float> {
+                  let low = m.columns.0 * v.x + m.columns.1 * v.y
+                  return low + m.columns.2 * v.z + m.columns.3 * v.w
+              }
+              public static func * (m: Self, n: Self) -> Self { Self(columns: (m * n[0], m * n[1], m * n[2], m * n[3])) }
+              private func eliminated() -> (Float, Self) {
+                  var a = (0 ..< 4).map { self[$0] }, b = (0 ..< 4).map { matrix_identity_float4x4[$0] }
+                  var det: Float = 1
+                  for i in 0 ..< 4 {
+                      let p = (i ..< 4).max { abs(a[$0][i]) < abs(a[$1][i]) }!
+                      if p != i { a.swapAt(i, p); b.swapAt(i, p); det = -det }
+                      let pivot = a[i][i]
+                      det *= pivot
+                      a[i] /= pivot; b[i] /= pivot
+                      for r in 0 ..< 4 where r != i { let f = a[r][i]; a[r] -= a[i] * f; b[r] -= b[i] * f }
+                  }
+                  return (det.isNaN ? 0 : det, Self(columns: (b[0], b[1], b[2], b[3])))
+              }
+              public var inverse: Self { eliminated().1 }
+              var determinant: Float { eliminated().0 }
+          }
+          public let matrix_identity_float4x4 = simd_float4x4(columns: (SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1)))
+          public func simd_determinant(_ m: simd_float3x3) -> Float { simd_dot(m.columns.0, simd_cross(m.columns.1, m.columns.2)) }
+          public func simd_determinant(_ m: simd_float4x4) -> Float { m.determinant }
+          extension simd_quatf {
+              public init(_ m: simd_float3x3) {
+                  let (a, b, c) = m.columns
+                  let trace = a.x + b.y + c.z
+                  if trace > 0 {
+                      let s = (trace + 1).squareRoot() * 2
+                      self.init(ix: (b.z - c.y) / s, iy: (c.x - a.z) / s, iz: (a.y - b.x) / s, r: s / 4)
+                  } else {
+                      self.init(ix: 1, iy: 0, iz: 0, r: 0)
+                  }
+              }
+          }
+          public func simd_slerp(_ a: simd_quatf, _ b: simd_quatf, _ t: Float) -> simd_quatf { simd_quatf(vector: simd_mix(a.vector, b.vector, SIMD4(repeating: t))) }
+          #endif
+          S
+          cat /tmp/shim.swift >> Sources/LoomSIMD/LoomSIMD.swift
+          build matrices
+          echo "== without image decoding, with another boolean check"
+          cat > Sources/LoomGLTF/GLTFImages.swift <<'S'
+          import Foundation
+          import LoomModelPayload
+          enum GLTFImages {
+              static func rgba(_ data: Data, maxDimension: Int, maxSourcePixels: Int) -> ModelPreviewPayload.Texture? { nil }
+          }
+          S
+          sed -i 's/CFGetTypeID(n) == CFBooleanGetTypeID()/String(cString: n.objCType) == "c"/' Sources/LoomGLTF/GLTFJSON.swift
+          build all
+          mkdir -p ../use/Sources/Use && cd ../use
+          cat > Package.swift <<'S'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "Use", dependencies: [.package(path: "../Loom")], targets: [.executableTarget(name: "Use", dependencies: [.product(name: "LoomGLTF", package: "Loom"), .product(name: "LoomModelPayload", package: "Loom")])])
+          S
+          cat > Sources/Use/main.swift <<'S'
+          import Foundation
+          import LoomGLTF
+          import LoomModelPayload
+          var bytes = Data()
+          for v: Float in [0, 0, 0, 1, 0, 0, 0, 1, 0] { for i in 0 ..< 4 { bytes.append(UInt8(truncatingIfNeeded: v.bitPattern >> UInt32(i * 8))) } }
+          func file(_ name: String, _ min: String = "") -> Data {
+              let mesh = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0"
+              let accessors = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}]"
+              let buffers = "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64," + bytes.base64EncodedString() + "\"}]"
+              return Data(("{\"asset\":{\"version\":\"2.0\"}," + mesh + "," + accessors + "," + buffers + "}").utf8)
+          }
+          let payload = try GLTFImporter.payload(from: file("a"), options: .plugin)
+          print("TRIANGLE", payload.meshes.count, payload.meshes[0].positions, payload.meshes[0].indices)
+          S
+          swift run Use 2>&1 | grep -E 'TRIANGLE|error|Fatal' | head -20
         shell: bash {0}
