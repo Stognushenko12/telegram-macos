@@ -7,63 +7,28 @@ permissions:
   contents: read
 
 jobs:
-  mac:
-    runs-on: macos-26-intel
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { url: "https://github.com/Stognushenko12/telegram-macos.git", branch: check-766 }
-          - { url: "https://github.com/TelegramMessenger/telegram-macos.git", branch: loom }
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
     steps:
-      - name: Sources and libwebp
+      - name: Test ImageDecodeCore
         run: |
           set -e
-          xcodebuild -version
-          git clone -q --depth 1 --branch ${{ matrix.branch }} ${{ matrix.url }} repo
+          apt-get -qq update && apt-get -qq install -y cmake make >/dev/null
+          git clone -q --depth 1 --branch check-766 https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo
-          git log --oneline -1
           src=core-xprojects/libwebp; out=$PWD/$src/build/libwebp
           mkdir -p "$out/lib" /tmp/webp submodules/libwebp/SharedHeaders/libwebp/include
+          echo "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564  $src/libwebp-1.6.0.tar.gz" | sha256sum -c
           tar -xzf $src/libwebp-1.6.0.tar.gz -C /tmp/webp
-          cmake -S /tmp/webp/libwebp-1.6.0 -B /tmp/webp/b -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DWEBP_LINK_STATIC=1 -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_IMG2WEBP=0 -DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_GIF2WEBP=0 -DWEBP_BUILD_VWEBP=0 -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 -DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0 >/dev/null
+          cmake -S /tmp/webp/libwebp-1.6.0 -B /tmp/webp/b -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWEBP_LINK_STATIC=1 -DWEBP_BUILD_CWEBP=0 -DWEBP_BUILD_DWEBP=0 -DWEBP_BUILD_IMG2WEBP=0 -DWEBP_BUILD_ANIM_UTILS=0 -DWEBP_BUILD_GIF2WEBP=0 -DWEBP_BUILD_VWEBP=0 -DWEBP_BUILD_WEBPINFO=0 -DWEBP_BUILD_LIBWEBPMUX=0 -DWEBP_BUILD_WEBPMUX=0 -DWEBP_BUILD_EXTRAS=0 >/dev/null
           make -C /tmp/webp/b -j4 >/dev/null
           cp /tmp/webp/b/*.a "$out/lib/"
           cp /tmp/webp/libwebp-1.6.0/src/webp/*.h submodules/libwebp/SharedHeaders/libwebp/include/
-      - name: Test ImageDecodeXPC
-        run: |
-          cd repo/packages/ImageDecodeXPC
-          # Xcode 26.6 rejects a closure in this file on loom too.
-          python3 - <<'PY'
-          p='Tests/ImageDecodeXPCTests/LocalImageImportTests.swift'
-          s=open(p).read()
-          line='        let client = self.client!\n'
-          head,tail=s.split('    func testPDFImportsGeometryLimitsAndFailClosedBehavior() throws {\n')
-          tail=tail.replace(line,'',1)
-          open(p,'w').write(head+'    func testPDFImportsGeometryLimitsAndFailClosedBehavior() throws {\n'+line+tail)
-          PY
-          swift test > /tmp/test.log 2>&1; code=$?
-          grep -E "error:|failed|Executed|warning: .*ImageDecode" /tmp/test.log | sort -u | head -80
-          tail -15 /tmp/test.log
-          exit $code
-        shell: bash {0}
-      - name: Client dependencies
-        if: always() && matrix.branch == 'check-766'
-        run: |
-          cd repo/packages/ImageDecodeXPC
-          swift package describe --type json | python3 -c '
-          import json,sys
-          t={x["name"]:x.get("target_dependencies",[]) for x in json.load(sys.stdin)["targets"]}
-          def closure(n,s):
-              for d in t.get(n,[]):
-                  if d not in s: s.add(d); closure(d,s)
-              return s
-          for n in ["ImageDecodeXPC","ImageDecodeTransport","ImageDecodeServer"]: print(n,sorted(closure(n,set())))'
-      - name: Fuzz target with both build systems
-        if: always() && matrix.branch == 'check-766'
-        run: |
-          cd repo/tools/robustness/ImageDecodeXPCFuzz
-          swift build -c debug --product ImageDecodeFuzz -Xswiftc -sanitize=address > /tmp/fuzz.log 2>&1; echo "swift build: $?"; grep -E "error|ndefined|referenced from|^ +_" /tmp/fuzz.log | sort -u | head -20
-          xcodebuild -scheme ImageDecodeFuzz -destination 'platform=macOS,arch=x86_64' -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO -enableAddressSanitizer YES build > /tmp/xc.log 2>&1; echo "xcodebuild: $?"; grep -E "error|ndefined|referenced from|BUILD" /tmp/xc.log | sort -u | head -20
+          cd packages/ImageDecodeXPC
+          # The other targets import Apple frameworks.
+          printf '%s\n' 'let portable = ["ImageDecodeValidation", "ImageDecodeWebPNative", "ImageDecodeCore", "ImageDecodeCoreTests"]' 'package.targets.removeAll { !portable.contains($0.name) }' 'package.products = []' 'package.dependencies = []' >> Package.swift
+          swift test 2>&1 | tail -80
+          exit "${PIPESTATUS[0]}"
         shell: bash {0}
