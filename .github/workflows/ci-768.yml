@@ -18,6 +18,8 @@ jobs:
           cd repo
           git submodule update --init --depth 1 -- packages/Loom || exit 1
           git submodule status packages/Loom
+          sed -i 's/"LoomWireBytes", "LoomTiledImport"/"LoomWireBytes", "LoomAudioPayload", "LoomTiledImport"/' packages/Loom/Package.swift
+          git -C packages/Loom diff --stat
           cd packages/TelegramXPC
           sed -i '/.target(name: "AudioDecodeServer", condition/d' Package.swift
           cat >> Package.swift <<'T'
@@ -29,33 +31,4 @@ jobs:
           a="${PIPESTATUS[0]}"
           swift test -c release -Xswiftc -enable-testing 2>&1 | tail -30
           exit $((a + PIPESTATUS[0]))
-        shell: bash {0}
-  mac:
-    runs-on: macos-26-intel
-    timeout-minutes: 45
-    steps:
-      - name: Sources
-        run: |
-          xcodebuild -version; swift --version
-          git clone -q --branch check-768 --single-branch --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
-          cd repo
-          git fetch -q --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git loom:refs/remotes/upstream/loom
-          git submodule update --init --depth 1 -- packages/Loom
-          git worktree add -q ../base "$(git merge-base HEAD upstream/loom)"
-          rmdir ../base/packages/Loom; cp -R packages/Loom ../base/packages/Loom
-          for t in ../base .; do cat >> $t/packages/TelegramXPC/Package.swift <<'T'
-          package.dependencies = [.package(name: "Loom", path: "../Loom")]
-          package.products.removeAll { !$0.name.hasPrefix("AudioDecode") }
-          package.targets.removeAll { !$0.name.hasPrefix("AudioDecode") }
-          T
-          done
-      - name: Tests
-        run: |
-          failed=0
-          for t in base repo; do for c in debug release; do
-            echo "== $t $c"
-            swift test -c $c -Xswiftc -enable-testing --package-path $t/packages/TelegramXPC > "$RUNNER_TEMP/r.log" 2>&1 || { echo "FAILED $t $c"; [ $t = repo ] && failed=1; }
-            grep -E "error|warning: .*AudioDecode|Test Case.*(passed|failed|skipped)|Executed" "$RUNNER_TEMP/r.log" | tail -45
-          done; done
-          exit $failed
         shell: bash {0}
