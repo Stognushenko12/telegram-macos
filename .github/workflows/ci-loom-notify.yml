@@ -1,0 +1,77 @@
+name: CI Loom notify
+on:
+  push:
+    branches: [ci-loom-notify]
+permissions:
+  contents: read
+env:
+  DEPS: libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+jobs:
+  rust-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq $DEPS >/dev/null
+          git clone -q --depth 1 --branch linux-notifications https://github.com/Stognushenko12/Loom.git loom; cd loom/Devkit/gpui
+          cargo test --locked --features desktop --lib desktop:: 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ci }
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq $DEPS xvfb openbox xdotool dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk imagemagick dunst python3-gi gir1.2-glib-2.0 mesa-vulkan-drivers >/dev/null
+          curl -fsSL https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz | sudo tar xz --strip-components=1 -C /
+          git clone -q --depth 1 --branch linux-notifications https://github.com/Stognushenko12/Loom.git loom
+          git clone -q --depth 1 --filter=blob:none --branch loom https://github.com/TelegramMessenger/telegram-macos.git services
+      - uses: actions/cache@v4
+        id: host
+        with:
+          path: loom/Devkit/gpui/target/release/libloom_gpui.so
+          key: host-${{ hashFiles('loom/Devkit/gpui/src/**', 'loom/Devkit/gpui/Cargo.lock') }}
+      - name: Host library
+        if: steps.host.outputs.cache-hit != 'true'
+        run: |
+          cd loom/Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features desktop -- -C link-arg=-Wl,-soname,libloom_gpui.so 2>&1 | grep -v -E '^ +(Compiling|Downloaded|Downloading)' | tail -40
+          ls -la target/release/libloom_gpui.so
+      - name: Swift and the portal
+        run: |
+          export PATH=/usr/bin:$PATH
+          cd services/packages/PlatformServices
+          mkdir -p Sources/GraphicsStandIn
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/GraphicsStandIn/StandIn.swift
+          sed -i 's/^import CoreGraphics$/import GraphicsStandIn/' Sources/PlatformServices/*.swift
+          sed -i 's/.target(name: "PlatformServices")/.target(name: "GraphicsStandIn"), .target(name: "PlatformServices", dependencies: ["GraphicsStandIn"])/' Package.swift
+          export LOOM_PLATFORM_SERVICES=$PWD LOOM_HOST_CAPTURE=0
+          cd $GITHUB_WORKSPACE/loom/Devkit/desktop
+          swift build --build-tests 2>&1 | grep -E 'error|warning: unre|Build|Compiling Linux' | tail -40
+          export LD_LIBRARY_PATH=$PWD/../gpui/target/release
+          chmod +x $GITHUB_WORKSPACE/ci/*.sh
+          export LOOM_NOTIFICATION_SMOKE=$GITHUB_WORKSPACE/ci/notify-drive.sh
+          printf '[global]\norigin = top-left\noffset = 0x0\nmouse_left_click = do_action\n[urgency_normal]\ntimeout = 0\n' > /tmp/dunstrc
+          export LOOM_PORTAL_SMOKE=$GITHUB_WORKSPACE/ci/portal-drive.sh PORTAL_SHOTS=$GITHUB_WORKSPACE/out; mkdir -p $PORTAL_SHOTS
+          cat > /tmp/session.sh <<'SH'
+          openbox & sleep 1
+          export XDG_CURRENT_DESKTOP=GNOME GTK_USE_PORTAL=0
+          dbus-update-activation-environment --all
+          dunst -conf /tmp/dunstrc >/tmp/dunst.log 2>&1 & sleep 1
+          swift test --skip-build 2>&1 | tail -80
+          code=${PIPESTATUS[0]}
+          $(swift build --show-bin-path)/LoomDesktop demo/welcome.loom > /tmp/app.log 2>&1 & app=$!
+          sleep 6; if kill -0 $app; then echo "LoomDesktop is running"; else echo "LoomDesktop exited"; cat /tmp/app.log; code=1; fi
+          import -window root $PORTAL_SHOTS/app.png; kill $app
+          exit $code
+          SH
+          export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$HOME/.config/xdg-desktop-portal"; printf '[preferred]\ndefault=gtk\n' > "$HOME/.config/xdg-desktop-portal/portals.conf"
+          LC_ALL=C.UTF-8 xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- bash /tmp/session.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: out }
