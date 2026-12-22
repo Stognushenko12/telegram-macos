@@ -1,0 +1,40 @@
+name: CI 782
+on:
+  push:
+    branches: [ci-782]
+permissions:
+  contents: read
+jobs:
+  loom:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.4.4-noble", "swift:6.2.3-noble"]
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - name: LoomAudioPayload from a dependent package
+        shell: bash
+        run: |
+          which python3 unshare bwrap; swift --version
+          git clone -q --branch check-audio-payload https://github.com/Stognushenko12/Loom.git Loom
+          cd Loom && git fetch -q https://github.com/TelegramMessenger/Loom.git main
+          swift package dump-package > /tmp/after.json
+          git log -1 --format=%h; git checkout -q HEAD~1 -- Package.swift && swift package dump-package > /tmp/before.json; git checkout -q HEAD -- Package.swift
+          diff /tmp/before.json /tmp/after.json > /tmp/graph.diff; cat /tmp/graph.diff
+          echo "removed lines: $(grep -c '^<' /tmp/graph.diff)"
+          mkdir -p ../use/Sources/Use && cd ../use
+          cat > Package.swift <<'S'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "Use", dependencies: [.package(path: "../Loom")], targets: [.executableTarget(name: "Use", dependencies: [.product(name: "LoomAudioPayload", package: "Loom")])])
+          S
+          cat > Sources/Use/main.swift <<'S'
+          import LoomAudioPayload
+          let payload = LoomAudioPayload(sampleRate: 48000, channels: 1, frames: 3, samples: [0, 0.5, -1])
+          guard try LoomAudioPayload.decode(payload.encoded(), limits: .plugin) == payload else { fatalError() }
+          do { _ = try LoomAudioPayload.decode(payload.encoded().dropLast(), limits: .plugin); fatalError() } catch LoomAudioPayloadError.truncated { print("round trip ok") }
+          S
+          swift run Use 2>&1 | tail -25
+          exit "${PIPESTATUS[0]}"
