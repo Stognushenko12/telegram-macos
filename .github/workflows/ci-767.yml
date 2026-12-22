@@ -236,6 +236,11 @@ jobs:
           cp "$PREFIX/lib/"libvpx* repo/core-xprojects/libvpx/build/libvpx/lib/
           cp "$PREFIX/lib/"libopus* repo/core-xprojects/libopus/build/libopus/lib/
           cp "$PREFIX/lib/"libdav1d* repo/core-xprojects/dav1d/build/dav1d/lib/
+          echo "== session tests"
+          set +e
+          swift test --package-path repo/packages/MediaDecodeXPC --filter MediaDecodeSessionTests > /tmp/s.log 2>&1; scode=$?
+          grep -E "error:|Executed|' (failed|passed|skipped)" /tmp/s.log | sort -u | cut -c1-300 | head -80
+          [ $scode = 0 ] || { tail -40 /tmp/s.log | cut -c1-400; exit $scode; }
           mkdir -p repo/tools/tests/video-playback/fixtures
           cat > /tmp/make_fixtures.swift << 'EOF'
           import AVFoundation
@@ -259,8 +264,13 @@ jobs:
             guard writer.startWriting() else { throw writer.error ?? NSError(domain: "fixture", code: 1) }
             writer.startSession(atSourceTime: .zero)
             var frame = 0
-            while frame < 90 {
-              if video.isReadyForMoreMediaData {
+            var sample = 0
+            let framesPerPacket = 1024
+            let deadline = Date().addingTimeInterval(20)
+            while frame < 90 || sample < 44100 * 3 {
+              if Date() > deadline { throw NSError(domain: "fixture", code: 4) }
+              var progressed = false
+              if frame < 90 && video.isReadyForMoreMediaData {
                 var buffer: CVPixelBuffer?
                 CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer)
                 guard let buffer else { throw NSError(domain: "fixture", code: 2) }
@@ -269,15 +279,9 @@ jobs:
                 CVPixelBufferUnlockBaseAddress(buffer, [])
                 adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30))
                 frame += 1
-              } else {
-                Thread.sleep(forTimeInterval: 0.01)
+                progressed = true
               }
-            }
-            video.markAsFinished()
-            var sample = 0
-            let framesPerPacket = 1024
-            while sample < 44100 * 3 {
-              if audio.isReadyForMoreMediaData {
+              if sample < 44100 * 3 && audio.isReadyForMoreMediaData {
                 let count = min(framesPerPacket, 44100 * 3 - sample)
                 var block: CMBlockBuffer?
                 CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count * 4, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: count * 4, flags: 0, blockBufferOut: &block)
@@ -290,10 +294,11 @@ jobs:
                 CMSampleBufferCreate(allocator: nil, dataBuffer: block, dataReady: true, makeDataReadyCallback: nil, refcon: nil, formatDescription: description, sampleCount: count, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &sampleBuffer)
                 audio.append(sampleBuffer!)
                 sample += count
-              } else {
-                Thread.sleep(forTimeInterval: 0.01)
+                progressed = true
               }
+              if !progressed { Thread.sleep(forTimeInterval: 0.01) }
             }
+            video.markAsFinished()
             audio.markAsFinished()
             let done = DispatchSemaphore(value: 0)
             writer.finishWriting { done.signal() }
@@ -309,11 +314,6 @@ jobs:
           swiftc -O /tmp/make_fixtures.swift -o /tmp/make_fixtures
           /tmp/make_fixtures "$GITHUB_WORKSPACE/repo/tools/tests/video-playback/fixtures"
           ls -l repo/tools/tests/video-playback/fixtures
-          echo "== session tests"
-          set +e
-          swift test --package-path repo/packages/MediaDecodeXPC --filter MediaDecodeSessionTests > /tmp/s.log 2>&1; scode=$?
-          grep -E "error:|Executed|' (failed|passed|skipped)" /tmp/s.log | sort -u | cut -c1-300 | head -80
-          [ $scode = 0 ] || { tail -40 /tmp/s.log | cut -c1-400; exit $scode; }
           echo "== package tests"
           swift test --package-path repo/packages/MediaDecodeXPC > /tmp/p.log 2>&1; pcode=$?
           grep -E "error:|Executed|' (failed|passed|skipped)|XCTSkip" /tmp/p.log | sort -u | cut -c1-300 | head -160
