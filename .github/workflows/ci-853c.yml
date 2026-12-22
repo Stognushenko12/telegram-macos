@@ -25,7 +25,7 @@ jobs:
           cd repo/packages/PlatformServices
           # loom's contracts still import CoreGraphics, so a stand-in module supplies the names they mention.
           mkdir -p Sources/CoreGraphics
-          printf '@_exported import Foundation\npublic final class CGImage {}\npublic final class CGColor {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/CoreGraphics/StandIn.swift
+          printf '@_exported import Foundation\npublic final class CGImage {}\npublic struct CGColor: Equatable {}\npublic struct CGColorSpace: Equatable {}\n' > Sources/CoreGraphics/StandIn.swift
           sed -i 's/.target(name: "PlatformServices")/.target(name: "CoreGraphics"), .target(name: "PlatformServices", dependencies: ["CoreGraphics"])/' Package.swift
           echo 'package.targets.removeAll { $0.name == "PlatformServicesTests" }' >> Package.swift
           export PATH=/usr/bin:$PATH
