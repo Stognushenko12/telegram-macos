@@ -1,0 +1,42 @@
+name: CI 771
+on:
+  push:
+    branches: [ci-771]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-771
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    steps:
+      - name: Portable targets
+        run: |
+          git clone -q --depth 1 --branch check-771 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1 && cd packages/DocumentXPC
+          mkdir -p Sources/GraphicsStandIn
+          printf '%s\n' 'import Foundation' 'public struct CGSize: Equatable, Codable {' '    public var width: Double' '    public var height: Double' '    public init(width: Double = 0, height: Double = 0) { self.width = width; self.height = height }' '    public init(width: Int, height: Int) { self.width = Double(width); self.height = Double(height) }' '}' > Sources/GraphicsStandIn/StandIn.swift
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("Sources/DocumentRecords/DocumentImagePreview.swift")
+          text = path.read_text()
+          text = text.replace("#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n", "import GraphicsStandIn\n")
+          path.write_text(text)
+          PY
+          cat >> Package.swift <<'T'
+          package.dependencies = []
+          package.products.removeAll()
+          package.targets.removeAll { !["DocumentRecords", "DocumentContactCore", "DocumentRecordsTests"].contains($0.name) }
+          package.targets.insert(.target(name: "GraphicsStandIn"), at: 0)
+          if let index = package.targets.firstIndex(where: { $0.name == "DocumentRecords" }) {
+              package.targets[index].dependencies = ["GraphicsStandIn"]
+          }
+          T
+          swift test
+        shell: bash {0}
