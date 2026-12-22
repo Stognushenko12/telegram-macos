@@ -1,0 +1,65 @@
+name: CI 855
+on:
+  push:
+    branches: [ci-855]
+
+permissions:
+  contents: read
+
+env:
+  TRIM: |
+    # The rest of PlatformServices needs CoreGraphics until the beta contracts reach loom.
+    find Sources/PlatformServices -name '*.swift' ! -name PlatformScreens.swift -delete
+    sed -i '/^import CoreGraphics/d' Sources/PlatformServices/PlatformScreens.swift
+    { echo 'import Foundation'; echo 'public struct CGColorSpace: Equatable {}'; git show HEAD:./Sources/PlatformServices/Platform.swift | tr -d '\r' | awk '/^public protocol PlatformObservation/{on=1} on'; } > Sources/PlatformServices/Observation.swift
+    echo 'package.targets.removeAll { ["PlatformServicesTests", "PlatformLinux", "PlatformLinuxTests"].contains($0.name) }' >> Package.swift
+    echo 'package.products.removeAll { $0.name == "PlatformLinux" }' >> Package.swift
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 20
+    steps:
+      - run: |
+          git clone -q --depth 1 --branch check-855 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo/packages/PlatformServices
+          eval "$TRIM"
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Swift
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\swift.exe" https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install','/quiet','/norestart'
+          "installer exit $($p.ExitCode)"
+          foreach ($scope in 'Machine','User') {
+            [Environment]::GetEnvironmentVariable('Path', $scope) -split ';' | Where-Object { $_ -match 'Swift' } | ForEach-Object { $_; $_ >> $env:GITHUB_PATH }
+            $sdk = [Environment]::GetEnvironmentVariable('SDKROOT', $scope); if ($sdk) { "SDKROOT=$sdk"; "SDKROOT=$sdk" >> $env:GITHUB_ENV }
+          }
+      - name: Test
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git clone -q --depth 1 --no-checkout --branch check-855 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo; git sparse-checkout set packages/PlatformServices; git checkout -q
+          cd packages/PlatformServices
+          eval "$TRIM"
+          swift --version
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - run: |
+          git clone -q --depth 1 --branch check-855 https://github.com/Stognushenko12/telegram-macos.git repo
+          xcodebuild -version
+          swift test --package-path repo/packages/PlatformServices 2>&1 | tail -80
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
