@@ -11,27 +11,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  flake:
-    runs-on: macos-26-intel
-    timeout-minutes: 20
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
     steps:
-      - name: Chunked resampling in separate processes
+      - name: Portable targets
         run: |
-          git clone -q --depth 1 --branch loom --filter=blob:none https://github.com/TelegramMessenger/telegram-macos.git loom
-          git clone -q --depth 1 --branch check-778 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git branch
-          for tree in loom branch; do
-            git -C $tree log --oneline -1
-            cat >> $tree/packages/LiveCaptions/Package.swift <<'T'
+          git clone -q --depth 1 --branch check-778 https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1 && cd packages/LiveCaptions
+          cat >> Package.swift <<'T'
+          let portable = ["LiveCaptionsContract", "LiveCaptionsStreams", "LiveCaptionsStreamsTests"]
           package.products.removeAll()
-          package.targets.removeAll { !["LiveCaptions", "LiveCaptionsContract"].contains($0.name) }
-          package.targets.append(.testTarget(name: "ResamplerTests", dependencies: ["LiveCaptions"], path: "Tests/LiveCaptionsCoreTests", sources: ["CallCaptionsEngineTests.swift"]))
+          package.targets.removeAll { !portable.contains($0.name) }
           T
-            swift build --build-tests --package-path $tree/packages/LiveCaptions 2>&1 | grep -E "error|Compiling|Build" | tail -3
-            bundle=$(find $tree/packages/LiveCaptions/.build/ -name '*.xctest' -type d | head -1)
-            pass=0; fail=0
-            for i in $(seq 40); do
-              if xcrun xctest -XCTest ResamplerTests.CaptionResamplerTests/testChunkedInputMatchesOneShot "$bundle" > /tmp/out 2>&1 && grep -q "Executed 1 test, with 0 failures" /tmp/out; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
-            done
-            echo "RESULT $tree pass=$pass fail=$fail"; tail -2 /tmp/out | cut -c1-200
-          done
+          swift test 2>&1 | tail -60
+          exit "${PIPESTATUS[0]}"
         shell: bash {0}
