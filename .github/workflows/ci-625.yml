@@ -38,3 +38,40 @@ jobs:
         with:
           path: /tmp/InstantPageTextStyle/.build
           key: linux-625-${{ github.sha }}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore build
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/InstantPageMac/.build
+          key: mac-625-${{ github.sha }}
+          restore-keys: mac-625-
+      - name: Test Instant Page styles and layout
+        run: |
+          xcodebuild -version
+          swift --version
+          git clone -q --depth 1 --branch check-625 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          git submodule update --init --depth 1 -- packages/Loom
+          mkdir -p /tmp/InstantPageMac/Sources/InstantPageRendering /tmp/InstantPageMac/Sources/Postbox /tmp/InstantPageMac/Tests/InstantPageRenderingTests
+          cp packages/InstantPageRendering/Sources/InstantPageRendering/InstantPageTextStyle.swift /tmp/InstantPageMac/Sources/InstantPageRendering/
+          cp packages/InstantPageRendering/Sources/InstantPageRendering/InstantPageTextStyleStack.swift /tmp/InstantPageMac/Sources/InstantPageRendering/
+          cp packages/InstantPageRendering/Tests/InstantPageRenderingTests/InstantPageTextStyleTests.swift /tmp/InstantPageMac/Tests/InstantPageRenderingTests/
+          cp "$GITHUB_WORKSPACE/.github/ci-625/InstantPageTextAnchorItem.swift" /tmp/InstantPageMac/Sources/InstantPageRendering/
+          cp "$GITHUB_WORKSPACE/.github/ci-625/StandIn.swift" /tmp/InstantPageMac/Sources/InstantPageRendering/
+          cp "$GITHUB_WORKSPACE/.github/ci-625/Postbox.swift" /tmp/InstantPageMac/Sources/Postbox/
+          cp "$GITHUB_WORKSPACE/.github/ci-625/InstantPageMixedStyleLayoutTests.swift" /tmp/InstantPageMac/Tests/InstantPageRenderingTests/
+          sed "s|LOOM_PATH|$PWD/packages/Loom|" "$GITHUB_WORKSPACE/.github/ci-625/Package.swift" > /tmp/InstantPageMac/Package.swift
+          swift test --package-path /tmp/InstantPageMac --filter 'InstantPageTextStyleTests|InstantPageMixedStyleLayoutTests' 2>&1 | tee /tmp/mac-test.log
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
+      - name: Save build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/InstantPageMac/.build
+          key: mac-625-${{ github.sha }}
