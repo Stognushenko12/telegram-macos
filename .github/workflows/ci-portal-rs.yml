@@ -1,0 +1,21 @@
+name: CI portal rs
+on:
+  push:
+    branches: [ci-portal-rs]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustc --version
+          mkdir -p /tmp/mini/src; cd /tmp/mini
+          printf '[package]\nname = "mini"\nversion = "0.1.0"\nedition = "2024"\n[dependencies]\nsafer-ffi = { version = "0.1", default-features = false, features = ["std"] }\nzbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }\n' > Cargo.toml
+          cp $GITHUB_WORKSPACE/portal.rs src/portal.rs; echo 'pub mod portal;' > src/lib.rs
+          cargo test 2>&1 | grep -v -E 'Compiling|Download' | tail -90
+          cargo clippy 2>&1 | grep -v -E 'Checking|Compiling' | tail -30
+          exit "${PIPESTATUS[0]}"
+        shell: bash {0}
