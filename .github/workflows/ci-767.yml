@@ -208,9 +208,6 @@ jobs:
           cp "$(brew --prefix libvpx)/lib/"libvpx* repo/core-xprojects/libvpx/build/libvpx/lib/
           cp "$(brew --prefix opus)/lib/"libopus* repo/core-xprojects/libopus/build/libopus/lib/
           cp "$(brew --prefix dav1d)/lib/"libdav1d* repo/core-xprojects/dav1d/build/dav1d/lib/
-          mkdir -p repo/tools/tests/video-playback/fixtures
-          ffmpeg -y -v error -f lavfi -i testsrc=size=16x16:rate=10:duration=3 -f lavfi -i sine=frequency=440:duration=3 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest repo/tools/tests/video-playback/fixtures/h264.mp4
-          ffmpeg -y -v error -f lavfi -i testsrc=size=16x16:rate=10:duration=3 -f lavfi -i sine=frequency=440:duration=3 -c:v libx265 -pix_fmt yuv420p -c:a aac -shortest repo/tools/tests/video-playback/fixtures/hevc.mp4
           echo "== session tests"
           set +e
           swift test --package-path repo/packages/MediaDecodeXPC --filter MediaDecodeSessionTests > /tmp/s.log 2>&1; scode=$?
