@@ -1,0 +1,73 @@
+name: CI 771c
+on:
+  push:
+    branches: [ci-771c]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-771c
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    steps:
+      - name: Restore
+        uses: actions/cache/restore@v4
+        with:
+          path: repo/packages/DocumentXPC/.build
+          key: linux-771c-${{ github.sha }}
+          restore-keys: linux-771c-
+      - name: Portable targets
+        run: |
+          git clone -q --depth 1 --branch check-771c https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1 && cd packages/DocumentXPC
+          cat >> Package.swift <<'T'
+          package.dependencies = []
+          package.products.removeAll()
+          package.targets.removeAll { !["DocumentRecords", "DocumentContactCore", "DocumentTextCore", "DocumentRecordsTests", "DocumentTextCoreTests"].contains($0.name) }
+          T
+          swift test
+        shell: bash {0}
+      - name: Save
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: repo/packages/DocumentXPC/.build
+          key: linux-771c-${{ github.sha }}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Sources
+        run: |
+          xcodebuild -version; swift --version
+          git clone -q --depth 1 --branch check-771c --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          git submodule update --init --depth 1 -- submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- submodules/libphonenumber
+      - name: Restore
+        uses: actions/cache/restore@v4
+        with:
+          path: repo/packages/DocumentXPC/.build
+          key: mac-771c-${{ github.sha }}
+          restore-keys: mac-771c-
+      - name: Portable targets
+        run: |
+          swift test --package-path repo/packages/DocumentXPC --filter 'DocumentRecordsTests|DocumentTextCoreTests'
+        shell: bash {0}
+      - name: Markdown HTML and sanitization
+        run: |
+          swift test --package-path repo/packages/DocumentXPC --filter 'DocumentPortableHTMLTests|DocumentSanitizedTextTests|DocumentExternalPreviewTests|DocumentNightThreeTests|DocumentMarkdownTests|DocumentMarkdownFidelityTests'
+        shell: bash {0}
+      - name: Save
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: repo/packages/DocumentXPC/.build
+          key: mac-771c-${{ github.sha }}
