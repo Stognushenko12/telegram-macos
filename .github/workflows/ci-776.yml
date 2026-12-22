@@ -18,9 +18,9 @@ jobs:
           git clone -q --depth 1 --branch check-776 https://github.com/Stognushenko12/Loom.git loom
           cd loom && git log --oneline -1
           cat >> Package.swift <<'SWIFT'
-          let assetTargets: Set<String> = ["LoomWireBytes", "LoomAssetWire", "LoomAssetCore", "LoomZlib", "LoomAssetTests"]
-          package.targets.removeAll { !assetTargets.contains($0.name) }
-          package.products.removeAll { !assetTargets.contains($0.name) }
+          let keptTargets: Set<String> = ["LoomWireBytes", "LoomAssetWire", "LoomAssetCore", "LoomZlib", "LoomAssetTests"]
+          package.targets.removeAll { !keptTargets.contains($0.name) }
+          package.products.removeAll { !keptTargets.contains($0.name) }
           SWIFT
           swift test 2>&1 | grep -vE '^\[[0-9]+ ?/' | tail -120
           exit "${PIPESTATUS[0]}"
@@ -38,3 +38,23 @@ jobs:
           swift test --filter 'LoomTests|LoomAssetTests' > /tmp/log 2>&1; status=$?
           grep -E 'error|failed|Executed|Compiling.*warning' /tmp/log | tail -40; tail -5 /tmp/log
           exit $status
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Test the asset targets on macOS
+        shell: bash
+        run: |
+          git clone -q --depth 1 --branch check-776 https://github.com/Stognushenko12/Loom.git loom
+          cd loom && git log --oneline -1 && xcodebuild -version
+          swift package describe --type json > /tmp/package.json
+          python3 -c 'import json; [print(t["name"], t.get("target_dependencies")) for t in json.load(open("/tmp/package.json"))["targets"] if "Asset" in t["name"]]'
+          swift build --target LoomAssetServer 2>&1 | tail -3
+          swift build --target LoomTools 2>&1 | tail -3
+          cat >> Package.swift <<'SWIFT'
+          let keptTargets: Set<String> = ["LoomSIMD", "LoomGeometry", "LoomCoreAnimation", "LoomGame", "LoomCore", "LoomWireBytes", "LoomAssetWire", "LoomAssetCore", "LoomAssetServer", "LoomAssetClient", "LoomServiceSandbox", "LoomPayloadTransport", "LoomCMSVerifierServer", "LoomAssetTests"]
+          package.targets.removeAll { !keptTargets.contains($0.name) }
+          package.products.removeAll { !keptTargets.contains($0.name) }
+          SWIFT
+          swift test 2>&1 | grep -vE '^\[[0-9]+ ?/' | tail -120
+          exit "${PIPESTATUS[0]}"
