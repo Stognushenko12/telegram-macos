@@ -1,0 +1,52 @@
+name: CI 776
+on:
+  push:
+    branches: [ci-776]
+
+permissions:
+  contents: read
+
+jobs:
+  runner-zlib:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: ls -l /usr/include/zlib.h; dpkg -S /usr/include/zlib.h
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, image: 'swift:6.4.4-noble' }
+          - { os: macos-26-intel, image: '' }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - name: Probe
+        shell: bash
+        run: |
+          ls -l /usr/include/zlib.h || true
+          mkdir -p p/Sources/probe && cd p
+          printf '// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "probe", targets: [.executableTarget(name: "probe")])\n' > Package.swift
+          cat > Sources/probe/main.swift <<'SWIFT'
+          import Foundation
+          for text in ["1.0", "-0.0", "0", "1e2", "2.5", "0.1", "1e15", "1e16", "1e17", "1e18", "1e20", "123456789012345678", "1234567890123456789.0", "12345678901234567.5", "9007199254740993.0", "18446744073709551615", "9223372036854775807", "-9223372036854775808", "-9223372036854775809", "100000000000000000000000", "1E400", "1e-400", "0.30000000000000004", "true", "null"] {
+              do {
+                  let value = try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
+                  if let number = value as? NSNumber { print(text, number.stringValue, String(cString: number.objCType), number.doubleValue, Int(number.stringValue) as Any) }
+                  else { print(text, type(of: value)) }
+              } catch { print(text, "refused") }
+          }
+          for text in ["[1,]", "{\"a\":1,\"a\":2}", "[01]", "[+1]", "[NaN]", "\"\\ud800\"", "\u{feff}[1]", "", "[1]\u{0}", "[.5]", "[1.]", "\"\t\""] {
+              print(text.debugDescription, (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])).map { "\($0)" } ?? "refused")
+          }
+          let files = ["plugin.json": Data([1])]
+          for format in [PropertyListSerialization.PropertyListFormat.binary, .xml] {
+              let data = try PropertyListSerialization.data(fromPropertyList: ["files": files], format: format, options: 0)
+              let package = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+              print(package as Any, (package?["files"] as? [String: Data]) == files)
+          }
+          let strings = "\u{feff}\"title\" = \"Café\";\n\"action\" = \"Open\";".data(using: .utf16BigEndian)!
+          print((try? PropertyListSerialization.propertyList(from: strings, options: [], format: nil)).map { ($0 as? [String: String]) as Any } ?? "strings refused")
+          SWIFT
+          swift run probe
