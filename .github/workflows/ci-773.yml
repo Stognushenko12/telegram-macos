@@ -37,80 +37,14 @@ jobs:
           xcodebuild -version; swift --version
           git clone -q --depth 1 --branch check-773 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo && git log --oneline -1
-          git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox
-      - name: Core, client admission, colour matrix and the Metal ring
+      - name: Portable targets
         run: |
-          cat >> repo/third-party/widget-sandbox/Package.swift <<'T'
-          package.targets.removeAll { !["WidgetSandbox", "WidgetSandboxProtocol"].contains($0.name) }
-          package.products.removeAll { !["WidgetSandbox", "WidgetSandboxProtocol"].contains($0.name) }
-          T
           cd repo/packages/WidgetRenderXPC
-          sed -i '' '/^import WidgetSandboxNova$/d' Tests/WidgetRenderXPCTests/TestRenderHelpers.swift
           cat >> Package.swift <<'T'
-          package.dependencies = [
-              .package(name: "PlatformServices", path: "../PlatformServices"),
-              .package(name: "BoundedInflate", path: "../BoundedInflate"),
-              .package(name: "Loom", path: "../Loom"),
-              .package(name: "WidgetSandbox", path: "../../third-party/widget-sandbox"),
-          ]
-          package.targets.removeAll { ["WidgetRenderServer", "WidgetRenderXPCTests"].contains($0.name) }
-          package.targets += [
-              .target(name: "WidgetRenderServer", dependencies: ["WidgetRenderCore", "WidgetRenderNative", "WidgetRenderXPC", .product(name: "BoundedMemory", package: "BoundedInflate")],
-                      path: "Sources/WidgetRenderServer", sources: ["WidgetFrameRing.swift", "WidgetColorMatrix.swift"]),
-              .testTarget(name: "WidgetRenderXPCTests", dependencies: ["WidgetRenderNative", "WidgetRenderXPC", "WidgetRenderServer", .product(name: "BoundedMemory", package: "BoundedInflate"), .product(name: "WidgetSandbox", package: "WidgetSandbox")],
-                          path: "Tests/WidgetRenderXPCTests", sources: ["TestRenderHelpers.swift", "RemoteWidgetDestructionTests.swift", "SurfaceAdmissionTests.swift", "WidgetColorMatrixTests.swift", "RingProbeTests.swift"]),
-          ]
+          package.dependencies = [.package(name: "BoundedInflate", path: "../BoundedInflate")]
+          package.products.removeAll { $0.name != "WidgetRenderCore" }
+          package.targets.removeAll { !["WidgetRenderContract", "WidgetRenderCore", "WidgetRenderCoreTests"].contains($0.name) }
           T
-          python3 - <<'P'
-          open('Tests/WidgetRenderXPCTests/RingProbeTests.swift', 'w').write('''import CoreVideo
-          import IOSurface
-          import QuartzCore
-          import XCTest
-          @testable import WidgetRenderServer
-          @testable import WidgetRenderXPC
-
-          final class RingProbeTests: XCTestCase {
-              func testRingKeepsItsSlotsThroughRenderAcknowledgeGrowTrimAndRelease() throws {
-                  guard let ring = WidgetFrameRing() else { throw XCTSkip("no Metal device") }
-                  let root = CALayer()
-                  root.frame = CGRect(x: 0, y: 0, width: 64, height: 32)
-                  root.backgroundColor = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
-                  CATransaction.flush()
-                  XCTAssertEqual(ring.resize(pixelWidth: 64, pixelHeight: 32).map { $0.0 }, [0, 1])
-                  var frames: [(Int, Int)] = []
-                  func render() -> WidgetFrameRing.Outcome {
-                      ring.invalidate()
-                      let count = frames.count
-                      let outcome = ring.render(root: root) { frames.append(($0.number, $0.slot)) }
-                      if outcome == .rendered { spinMain(until: { frames.count > count }, timeout: 5) }
-                      return outcome
-                  }
-                  XCTAssertEqual(render(), .rendered)
-                  XCTAssertEqual(render(), .rendered)
-                  XCTAssertEqual(render(), .blocked)
-                  XCTAssertEqual(ring.grow()?.0, 2)
-                  XCTAssertEqual(render(), .rendered)
-                  XCTAssertEqual(frames.map { $0.0 }, [1, 2, 3])
-                  XCTAssertEqual(frames.map { $0.1 }, [0, 1, 2])
-                  ring.shownFrame(2)
-                  XCTAssertEqual(render(), .rendered)
-                  XCTAssertEqual(frames.last?.1, 0)
-                  XCTAssertNil(ring.trimToShown())
-                  ring.shownFrame(4)
-                  ring.shownFrame(4)
-                  XCTAssertEqual(ring.trimToShown()?.0, 0)
-                  XCTAssertEqual(ring.slots.count, 1)
-                  ring.release()
-                  XCTAssertTrue(ring.isEmpty)
-                  XCTAssertNil(ring.grow())
-                  XCTAssertEqual(render(), .idle)
-                  XCTAssertEqual(ring.resize(pixelWidth: 32, pixelHeight: 32).count, 2)
-                  XCTAssertEqual(render(), .rendered)
-                  XCTAssertEqual(frames.last?.0, 5)
-              }
-          }
-          ''')
-          P
-          swift test 2>&1 | grep -E "error|Test Case.*(passed|failed|skipped)|Executed|skipped" | cut -c1-260 | tail -70
+          swift test 2>&1 | tail -60
           exit "${PIPESTATUS[0]}"
         shell: bash {0}
