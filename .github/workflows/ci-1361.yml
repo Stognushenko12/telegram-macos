@@ -15,11 +15,12 @@ jobs:
         run: |
           git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git repo
           cd repo
+          git rev-parse HEAD
           python3 -B tools/tests/test_lint_swift_size.py -v
-          python3 -B tools/lint-swift-size --json > /tmp/size.json
+          python3 -B tools/lint-swift-size --json > "$RUNNER_TEMP/size.json"
           python3 - <<'PY'
-          import json
-          report = json.load(open("/tmp/size.json"))
+          import json, os
+          report = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "size.json")))
           assert report["total"] > 0, report
           print("linux total", report["total"])
           PY
@@ -31,31 +32,39 @@ jobs:
       - name: Test non-ASCII checkout
         shell: bash
         run: |
-          python --version || py -3 --version
+          python --version
           git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git repo
-          PY=python
-          command -v python >/dev/null || PY="py -3"
-          $PY -B repo/tools/tests/test_lint_swift_size.py -v
+          cd repo
+          git rev-parse HEAD
+          python -B tools/tests/test_lint_swift_size.py -v
+          cd ..
           mv repo "Проект"
           mkdir -p "Проект/sub"
           cd "Проект/sub"
           export PYTHONUTF8=0
-          $PY -B ../tools/lint-swift-size --json > /tmp/size.json
-          $PY - <<'PY'
-          import json
-          report = json.load(open("/tmp/size.json"))
+          python -c "import locale,sys; print(sys.version); print('preferred', locale.getpreferredencoding(False)); print('fs', sys.getfilesystemencoding()); print('utf8', sys.flags.utf8_mode)"
+          python -B ../tools/lint-swift-size --json > "$RUNNER_TEMP/size.json"
+          python - <<'PY'
+          import json, os
+          report = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "size.json")))
           assert report["total"] > 0, report
-          print("windows total", report["total"])
+          print("windows non-ascii checkout total", report["total"])
           PY
       - name: Test CP1251 subdirectory
+        if: always()
         shell: pwsh
         run: |
           chcp 1251
           $env:PYTHONUTF8 = "0"
-          python -c "import locale,sys; print(sys.version); print(locale.getpreferredencoding(False)); print('utf8', sys.flags.utf8_mode)"
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\cp1251" | Out-Null
-          git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git "$env:RUNNER_TEMP\cp1251\Проект"
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\cp1251\Проект\sub" | Out-Null
-          Set-Location "$env:RUNNER_TEMP\cp1251\Проект\sub"
-          python -B ..\tools\lint-swift-size --json | Out-File -Encoding utf8 "$env:RUNNER_TEMP\size-1251.json"
-          python -c "import json,os; p=os.environ['RUNNER_TEMP']+r'\size-1251.json'; d=json.load(open(p, encoding='utf-8-sig')); assert d['total']>0; print('cp1251 total', d['total'])"
+          python -c "import locale,sys; print(sys.version); print('preferred', locale.getpreferredencoding(False)); print('fs', sys.getfilesystemencoding()); print('utf8', sys.flags.utf8_mode)"
+          $root = Join-Path $env:RUNNER_TEMP "cp1251"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $repo = Join-Path $root "Проект"
+          git clone -q --depth 1 --branch check-1361 https://github.com/Stognushenko12/telegram-macos.git $repo
+          $sub = Join-Path $repo "sub"
+          New-Item -ItemType Directory -Force -Path $sub | Out-Null
+          Set-Location $sub
+          python -c "import os,subprocess,sys; p=os.path.join(os.environ['RUNNER_TEMP'], 'size-1251.json'); r=subprocess.run([sys.executable,'-B','../tools/lint-swift-size','--json'], stdout=open(p,'wb')); sys.exit(r.returncode)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import json,os; d=json.load(open(os.path.join(os.environ['RUNNER_TEMP'], 'size-1251.json'), encoding='utf-8-sig')); assert d['total']>0; print('cp1251 total', d['total'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
