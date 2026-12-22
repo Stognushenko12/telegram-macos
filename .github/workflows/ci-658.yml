@@ -1,0 +1,75 @@
+name: CI 658
+on:
+  push:
+    branches: [ci-658]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-658
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    steps:
+      - name: Probe Loom document test
+        run: |
+          set -euo pipefail
+          git clone -q --branch check-658 --single-branch --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git log -1 --format='%H %s'
+          git submodule update --init --depth 1 -- packages/Loom
+          echo "=== loomc"
+          if swift build --package-path packages/Loom --product loomc > /tmp/loomc.log 2>&1; then
+            bin="$(swift build --package-path packages/Loom --product loomc --show-bin-path)/loomc"
+            echo "loomc built: $bin"
+            "$bin" test packages/PeerModerationUI/Sources/PeerModerationUI/Loom/report.complicated.test.loom
+          else
+            echo loomc_exit:nonzero
+            tail -40 /tmp/loomc.log
+            exit 1
+          fi
+        shell: bash {0}
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Sources
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          git clone -q --branch check-658 --single-branch --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo
+          git submodule update --init --depth 1 -- packages/Loom
+          git log -1 --format='%H %s'
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            repo/packages/LoomTelegram/.build
+            repo/packages/Loom/.build
+            repo/packages/LoomTelegramCLI/.build
+          key: ci-658-mac-${{ github.sha }}
+          restore-keys: ci-658-mac-
+      - name: Check and test report.complicated
+        env:
+          LOOM_SWIFTPM_NATIVE: 1
+        run: |
+          cd repo
+          tools/loom/loom check packages/PeerModerationUI/Sources/PeerModerationUI/Loom/report.complicated.loom
+          tools/loom/loom test packages/PeerModerationUI/Sources/PeerModerationUI/Loom/report.complicated.test.loom | tee "$RUNNER_TEMP/report-test.txt"
+          tools/loom/loom test packages/PeerModerationUI/Sources/PeerModerationUI/Loom/report.complicated.test.loom --json | tee "$RUNNER_TEMP/report-test.json"
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            repo/packages/LoomTelegram/.build
+            repo/packages/Loom/.build
+            repo/packages/LoomTelegramCLI/.build
+          key: ci-658-mac-${{ github.sha }}
