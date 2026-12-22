@@ -22,13 +22,17 @@ jobs:
           cd repo && git log --oneline -1 && cd packages/DocumentXPC
           mkdir -p Sources/GraphicsStandIn
           printf '%s\n' 'import Foundation' 'public struct CGSize: Equatable, Codable {' '    public var width: Double' '    public var height: Double' '    public init(width: Double = 0, height: Double = 0) { self.width = width; self.height = height }' '    public init(width: Int, height: Int) { self.width = Double(width); self.height = Double(height) }' '}' > Sources/GraphicsStandIn/StandIn.swift
-          python3 - <<'PY'
+          if command -v python3 >/dev/null; then
+            python3 - <<'PY'
           from pathlib import Path
           path = Path("Sources/DocumentRecords/DocumentImagePreview.swift")
           text = path.read_text()
           text = text.replace("#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n", "import GraphicsStandIn\n")
           path.write_text(text)
           PY
+          else
+            sed -i 's/#if canImport(CoreGraphics)/import GraphicsStandIn\n#if false/' Sources/DocumentRecords/DocumentImagePreview.swift
+          fi
           cat >> Package.swift <<'T'
           package.dependencies = []
           package.products.removeAll()
@@ -39,4 +43,24 @@ jobs:
           }
           T
           swift test
+        shell: bash {0}
+  mac:
+    needs: linux
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Sources
+        run: |
+          xcodebuild -version; swift --version
+          git clone -q --depth 1 --branch check-771 --filter=blob:none https://github.com/Stognushenko12/telegram-macos.git repo
+          cd repo && git log --oneline -1
+          git submodule update --init --depth 1 -- submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- submodules/libphonenumber
+      - name: Portable targets
+        run: |
+          swift test --package-path repo/packages/DocumentXPC --filter DocumentRecordsTests
+        shell: bash {0}
+      - name: Contact and reply validation
+        run: |
+          swift test --package-path repo/packages/DocumentXPC --filter 'DocumentRecordsTests|DocumentPortableContactTests|DocumentNativeParsingTests|DocumentContactBoundaryTests|DocumentValidationTests'
         shell: bash {0}
