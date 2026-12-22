@@ -1,0 +1,16 @@
+name: CI lock
+on:
+  push:
+    branches: [ci-lock]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          for b in windows-displays-next windows-display-updates-next; do
+            git clone -q --depth 1 --branch $b https://github.com/Stognushenko12/Loom.git $b
+            (cd $b/Devkit/gpui && cargo metadata --locked --format-version 1 > /dev/null && echo "LOCK OK $b" || echo "LOCK BAD $b")
+          done
