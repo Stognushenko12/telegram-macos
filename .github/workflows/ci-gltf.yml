@@ -1,0 +1,53 @@
+name: CI gltf
+on:
+  push:
+    branches: [ci-gltf]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.4.4-noble", "swift:6.2.3-noble"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Build LoomGLTF and import a triangle
+        run: |
+          git clone -q --branch check-gltf https://github.com/Stognushenko12/Loom.git Loom && cd Loom
+          git log -1 --format='%h %s'; swift --version 2>&1 | head -1
+          swift build --target LoomGLTF > /tmp/b.log 2>&1; code=$?
+          grep -E 'error:|Compiling|Build complete' /tmp/b.log | tail -40
+          if [ $code -ne 0 ]; then exit $code; fi
+          mkdir -p ../use/Sources/Use && cd ../use
+          cat > Package.swift <<'S'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "Use", dependencies: [.package(path: "../Loom")], targets: [.executableTarget(name: "Use", dependencies: [.product(name: "LoomGLTF", package: "Loom"), .product(name: "LoomModelPayload", package: "Loom")])])
+          S
+          cat > Sources/Use/main.swift <<'S'
+          import Foundation
+          import LoomGLTF
+          import LoomModelPayload
+          var bytes = Data()
+          for v: Float in [0, 0, 0, 1, 0, 0, 0, 1, 0] { for i in 0 ..< 4 { bytes.append(UInt8(truncatingIfNeeded: v.bitPattern >> UInt32(i * 8))) } }
+          let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0])
+          func file(_ extra: String) -> Data {
+              let mesh = "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],\"nodes\":[{\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0"
+              let accessors = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":1,\"byteLength\":12}]"
+              let buffers = "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64," + bytes.base64EncodedString() + "\"},{\"byteLength\":12,\"uri\":\"data:application/octet-stream;base64," + png.base64EncodedString() + "\"}]"
+              return Data(("{\"asset\":{\"version\":\"2.0\"}," + mesh + "," + accessors + "," + buffers + extra + "}").utf8)
+          }
+          let plain = try GLTFImporter.payload(from: file(""), options: .plugin)
+          print("TRIANGLE", plain.meshes.count, plain.meshes[0].positions, plain.meshes[0].indices, plain.textures.count)
+          let textured = try GLTFImporter.payload(from: file(",\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,1],\"baseColorTexture\":{\"index\":0}}}],\"textures\":[{\"source\":0}],\"images\":[{\"bufferView\":1,\"mimeType\":\"image/png\"}]"), options: .plugin)
+          print("COLOR", textured.materials[0].color, textured.materials[0].texture, textured.materials[0].isDoubleSided, textured.textures.count)
+          S
+          swift run Use > /tmp/u.log 2>&1; code=$?
+          grep -E 'TRIANGLE|COLOR|error:|Fatal' /tmp/u.log | head -20
+          grep -q 'TRIANGLE 1' /tmp/u.log || exit 1
+          grep -q 'COLOR' /tmp/u.log || exit 1
+          exit $code
+        shell: bash {0}
