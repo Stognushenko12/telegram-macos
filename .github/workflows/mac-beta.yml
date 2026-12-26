@@ -19,7 +19,7 @@ env:
   DD: /Users/runner/loom-dd
 jobs:
   native:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 350
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -73,7 +73,7 @@ jobs:
         with: { path: "${{ env.NATIVE }}", key: "${{ steps.key.outputs.key }}" }
   app:
     needs: native
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 350
     strategy:
       fail-fast: false
