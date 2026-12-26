@@ -148,7 +148,7 @@ public enum AppHooks {
         register(.chatListFilterContextMenuItems, or: []) { filterContextMenuItems($1.0, unreadCount: $1.1, includeAllMuted: $1.2, context: $0, environment: $0) }
         AppActions.register(.monetizationAdMenuItems) { chatMenuItems(for: $1.0, entry: nil, textLayout: nil, chatInteraction: $1.1 as! ChatInteraction, fromAdPromo: true) }
         register(.galleryCaptionLink, or: nil) { context, input in
-            let (message, type, text, close) = input
+            let (message, type, text, displayedText, displayedEntities, isTranslation, close) = input
             if case let .FormattedDate(format, date) = type { return ChatMessageEntities.formattedDateData(format, date: date, message: message, context: context) }
             if case .BotCommand = type, message.peers[message.id.peerId]?.isMonoForum == true { return nil }
             return ChatMessageEntities.linkValue(type, text: text, message: message, context: context, openInfo: { peerId, toChat, postId, action in
@@ -171,7 +171,8 @@ public enum AppHooks {
             }, applyProxy: { server in
                 applyExternalProxy(server, accountManager: context.sharedContext.accountManager)
                 close()
-            }, openBank: { _ in }, openPhoneNumber: nil, openTonAddress: nil, confirm: true)
+            }, openBank: { _ in }, openPhoneNumber: nil, openTonAddress: nil, confirm: true,
+               displayedText: displayedText, displayedEntities: displayedEntities, isTranslation: isTranslation)
         }
         AppActions.register(.featureOpenQrStudio) { showQrStudio(context: $0, peerId: $1.0, morphSource: $1.1, analyticsContext: $1.2) }
         AppActions.register(.dataUsageClearWidgetStorage) { HTMLWidgetStorage.shared.removeAll(basePath: $0.account.basePath, peerId: $1) }

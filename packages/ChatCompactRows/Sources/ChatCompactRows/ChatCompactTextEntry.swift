@@ -159,14 +159,14 @@ public enum ChatCompactTextEntry {
         message.id.peerId.namespace == Namespaces.Peer.SecretChat && (message.id.namespace == Namespaces.Message.Local || message.id.namespace == Namespaces.Message.SecretIncoming)
     }
 
-    public static func replacementText(_ message: Message, entry: ChatHistoryEntry) -> (text: String, entities: [MessageTextEntity])? {
+    public static func replacementText(_ message: Message, entry: ChatHistoryEntry) -> (text: String, entities: [MessageTextEntity], isTranslation: Bool)? {
         if case let .complete(language)? = entry.additionalData.summarize,
            let summary = message.summarizeAttribute?.summaryForLang(language), !summary.text.isEmpty {
-            return (summary.text, summary.entities)
+            return (summary.text, summary.entities, false)
         }
         if case let .complete(language)? = entry.additionalData.translate,
            let translation = message.translationAttribute(toLang: language), !translation.text.isEmpty {
-            return (translation.text, translation.entities)
+            return (translation.text, translation.entities, true)
         }
         return nil
     }

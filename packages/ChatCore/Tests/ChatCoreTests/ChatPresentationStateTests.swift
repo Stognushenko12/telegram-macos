@@ -64,17 +64,30 @@ final class ChatPresentationStateTests: XCTestCase {
                 MessageTextEntity(range: text.utf16.distance(from: text.startIndex, to: tag.startIndex) ..< text.utf16.distance(from: text.startIndex, to: tag.endIndex), type: .Hashtag)
             }
         }
-        func resolved(_ shown: String, _ original: String, _ translated: String) -> String {
+        func targets(_ shown: String, _ original: String, _ translated: String) -> [String]? {
+            let translatedEntities = tags(translated)
             let attributes: [MessageAttribute] = [TextEntitiesMessageAttribute(entities: tags(original)),
-                                                  TranslationMessageAttribute(text: translated, entities: tags(translated), toLang: "ru")]
-            return ChatMessageEntities.originalHashtag(shown, in: message(1, version: 0, text: original).withUpdatedAttributes(attributes))
+                                                  TranslationMessageAttribute(text: translated, entities: translatedEntities, toLang: "ru")]
+            let source = message(1, version: 0, text: original).withUpdatedAttributes(attributes)
+            return ChatMessageEntities.originalHashtagTargets(shown, displayedText: translated, displayedEntities: translatedEntities, in: source)
         }
-        XCTAssertEqual(resolved("#ошибка", "🐞 Found #bug in #macOS", "🐞 В #macOS найдена #ошибка"), "#bug")
-        XCTAssertEqual(resolved("#macOS", "🐞 Found #bug in #macOS", "🐞 В #macOS найдена #ошибка"), "#macOS")
-        XCTAssertEqual(resolved("#ошибка", "#bug #fix", "#ошибка #исправить"), "#ошибка")
+        XCTAssertEqual(targets("#ошибка", "🐞 Found #bug in #macOS", "🐞 В #macOS найдена #ошибка"), ["#bug"])
+        XCTAssertEqual(targets("#macOS", "🐞 Found #bug in #macOS", "🐞 В #macOS найдена #ошибка"), ["#macOS"])
+        XCTAssertEqual(targets("#исправить", "#fix #bug", "#ошибка #исправить"), ["#fix", "#bug"])
+        XCTAssertEqual(targets("#issue", "#bug #bug #macOS", "#macOS #bug #issue"), ["#bug"])
+        XCTAssertNil(targets("#ошибка", "#bug #macOS", "#неизвестно"))
+        XCTAssertNil(targets("#error", "#bug", "#error #issue"))
         let outside = [-2 ..< 2, 3 ..< 40].map { MessageTextEntity(range: $0, type: .Hashtag) }
         let attributes: [MessageAttribute] = [TextEntitiesMessageAttribute(entities: outside), TranslationMessageAttribute(text: "#ошибка", entities: outside, toLang: "ru")]
-        XCTAssertEqual(ChatMessageEntities.originalHashtag("#ошибка", in: message(1, version: 0, text: "#bug").withUpdatedAttributes(attributes)), "#ошибка")
+        let invalid = message(1, version: 0, text: "#bug").withUpdatedAttributes(attributes)
+        XCTAssertNil(ChatMessageEntities.originalHashtagTargets("#ошибка", displayedText: "#ошибка", displayedEntities: outside, in: invalid))
+        let hiddenEntities = [MessageTextEntity(range: 0 ..< 7, type: .Hashtag), MessageTextEntity(range: 0 ..< 7, type: .Spoiler)]
+        let hiddenAttributes: [MessageAttribute] = [TextEntitiesMessageAttribute(entities: [MessageTextEntity(range: 0 ..< 4, type: .Hashtag)]),
+                                                    TranslationMessageAttribute(text: "#ошибка", entities: hiddenEntities, toLang: "ru")]
+        let hidden = message(1, version: 0, text: "#bug").withUpdatedAttributes(hiddenAttributes)
+        XCTAssertNil(ChatMessageEntities.originalHashtagTargets("#ошибка", displayedText: "#ошибка", displayedEntities: hiddenEntities, in: hidden))
+        XCTAssertTrue(ChatMessageEntities.hashtagIsSpoiler("#ошибка", displayedText: "#ошибка", displayedEntities: hiddenEntities))
+        XCTAssertFalse(ChatMessageEntities.hashtagIsSpoiler("#ошибка", displayedText: "#ошибка", displayedEntities: [MessageTextEntity(range: 0 ..< 7, type: .Hashtag)]))
     }
 
     func testSelectionPrecedesPreviewAndPreservesFields() {

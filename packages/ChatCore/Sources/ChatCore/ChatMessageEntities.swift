@@ -60,33 +60,74 @@ public enum ChatMessageEntities {
         return entitySpans(text, entities: entities, message: nil, context: context, fontSize: fontSize, textColor: textColor,
                            linkColor: linkColor, codeColor: code, emoji: .embedded([:]), blocks: blocks, underlineLinks: underlineLinks) { type, text in
             linkValue(type, text: text, message: nil, context: context, openInfo: openInfo, botCommand: { _ in }, hashtag: hashtag,
-                      applyProxy: { _ in }, openBank: { _ in }, openPhoneNumber: nil, openTonAddress: nil, confirm: true)
+                      applyProxy: { _ in }, openBank: { _ in }, openPhoneNumber: nil, openTonAddress: nil, confirm: true,
+                      displayedText: text, displayedEntities: entities)
         }
     }
 
-    public static func originalHashtag(_ shown: String, in message: Message) -> String {
-        func hashtags(_ text: String, _ entities: [MessageTextEntity]) -> Set<String> {
-            Set(entities.compactMap { entity in
-                guard entity.type == .Hashtag, entity.range.lowerBound >= 0, entity.range.upperBound <= text.utf16.count else { return nil }
-                return (text as NSString).substring(with: NSRange(location: entity.range.lowerBound, length: entity.range.count))
-            })
+    public static func hashtagIsSpoiler(_ shown: String, displayedText: String, displayedEntities: [MessageTextEntity]) -> Bool {
+        let nsText = displayedText as NSString
+        let validEntities = displayedEntities.filter {
+            $0.range.lowerBound >= 0 && $0.range.upperBound >= $0.range.lowerBound && $0.range.upperBound <= nsText.length
         }
-        let original = hashtags(message.text, message.textEntitiesAttribute?.entities ?? [])
-        guard !original.contains(shown) else { return shown }
-        for case let translation as TranslationMessageAttribute in message.attributes {
-            let translated = hashtags(translation.text, translation.entities)
-            let sources = original.subtracting(translated)
-            if translated.contains(shown), sources.count == 1, translated.subtracting(original).count == 1 {
-                return sources.first ?? shown
+        let spoilers = validEntities.filter { $0.type == .Spoiler }.map { NSRange($0.range) }
+        return validEntities.contains { entity in
+            guard entity.type == .Hashtag, nsText.substring(with: NSRange(entity.range)) == shown else { return false }
+            let range = NSRange(entity.range)
+            return spoilers.contains { NSIntersectionRange($0, range).length > 0 }
+        }
+    }
+
+    public static func originalHashtagTargets(_ shown: String, displayedText: String, displayedEntities: [MessageTextEntity], in message: Message) -> [String]? {
+        guard message.attributes.contains(where: { attribute in
+            guard let translation = attribute as? TranslationMessageAttribute else { return false }
+            return translation.text == displayedText && translation.entities == displayedEntities
+        }) else { return nil }
+
+        func hashtags(_ text: String, _ entities: [MessageTextEntity]) -> [String]? {
+            let nsText = text as NSString
+            let spoilers = entities.filter { entity in
+                entity.type == .Spoiler && entity.range.lowerBound >= 0 &&
+                    entity.range.upperBound >= entity.range.lowerBound && entity.range.upperBound <= nsText.length
+            }.map { NSRange($0.range) }
+            var result: [String] = []
+            for entity in entities where entity.type == .Hashtag {
+                guard entity.range.lowerBound >= 0, entity.range.upperBound >= entity.range.lowerBound,
+                      entity.range.upperBound <= nsText.length else { return nil }
+                let range = NSRange(entity.range)
+                guard !spoilers.contains(where: { NSIntersectionRange($0, range).length > 0 }) else { continue }
+                result.append(nsText.substring(with: range))
+            }
+            return result
+        }
+
+        guard !hashtagIsSpoiler(shown, displayedText: displayedText, displayedEntities: displayedEntities),
+              let original = hashtags(message.text, message.textEntitiesAttribute?.entities ?? []),
+              let translated = hashtags(displayedText, displayedEntities),
+              translated.contains(shown) else { return nil }
+        if original.contains(shown) { return [shown] }
+
+        func unmatched(_ lhs: [String], against rhs: [String]) -> [String] {
+            var counts = Dictionary(grouping: rhs, by: { $0 }).mapValues(\.count)
+            return lhs.filter { value in
+                guard let count = counts[value], count > 0 else { return true }
+                counts[value] = count - 1
+                return false
             }
         }
-        return shown
+        let sources = unmatched(original, against: translated)
+        let labels = unmatched(translated, against: original)
+        guard !sources.isEmpty, sources.count == labels.count, labels.contains(shown) else { return nil }
+        var seen = Set<String>()
+        let candidates = sources.filter { seen.insert($0).inserted }
+        return candidates.isEmpty ? nil : candidates
     }
 
     public static func linkValue(_ type: MessageTextEntityType, text: String, message: Message?, context: any AccountContextProtocol,
                                  openInfo: @escaping (PeerId, Bool, MessageId?, ChatInitialAction?) -> Void, botCommand: @escaping (String) -> Void,
                                  hashtag: @escaping (String) -> Void, applyProxy: @escaping (ProxyServerSettings) -> Void, openBank: @escaping (String) -> Void,
                                  openPhoneNumber: ((String) -> Void)?, openTonAddress: ((String) -> Void)?, confirm: Bool,
+                                 displayedText: String? = nil, displayedEntities: [MessageTextEntity]? = nil, isTranslation: Bool = false,
                                  timecode: @escaping (Double?) -> Void = { _ in }) -> Any? {
         switch type {
         case .Url:
@@ -108,7 +149,23 @@ public enum ChatMessageEntities {
                 LoomAppUI.toast(L.share.linkCopied, for: context.window)
             })
         case .Hashtag:
-            return ChatHistoryLink.hashtag(message.map { originalHashtag(text, in: $0) } ?? text, hashtag)
+            if let displayedText, let displayedEntities, hashtagIsSpoiler(text, displayedText: displayedText, displayedEntities: displayedEntities) {
+                return nil
+            }
+            let targets = message.flatMap { message in
+                guard let displayedText, let displayedEntities, isTranslation else { return nil }
+                return originalHashtagTargets(text, displayedText: displayedText, displayedEntities: displayedEntities, in: message)
+            }
+            if let targets, targets.count > 1 {
+                return ChatHistoryLink.hashtag(text) { _ in
+                    guard let event = Platform.current.input.currentEvent, let anchor = event.hostWindow?.contentHost else { return }
+                    let items = targets.map { target in
+                        ContextMenuItem(target, handler: { hashtag(target) }, removeTail: false)
+                    }
+                    LoomMenuHost.present(items, event: event, for: anchor)
+                }
+            }
+            return ChatHistoryLink.hashtag(targets?.first ?? text, hashtag)
         case .BankCard:
             return LinkHooks.shared.callbackLink(text, openBank)
         case .PhoneNumber:
@@ -186,13 +243,14 @@ public enum ChatMessageEntities {
                                  textColor: PlatformColor, linkColor: PlatformColor,
                                  monospacedCode: PlatformColor, openPhoneNumber: ((String) -> Void)?, openTonAddress: ((String) -> Void)?, ignoreLinks: Bool,
                                  spoilers: Bool = false, emoji: ChatTextSpans.EmojiSource? = nil, blocks: ChatTextSpans.Blocks? = nil,
-                                 mediaDuration: Double? = nil, timecode: @escaping (Double?) -> Void = { _ in }) -> ChatTextSpans? {
+                                 mediaDuration: Double? = nil, isTranslation: Bool = false, timecode: @escaping (Double?) -> Void = { _ in }) -> ChatTextSpans? {
         let isMonoforum = message.peers[message.id.peerId]?.isMonoForum == true
         let (text, original) = resolveFormattedDateEntities(text.normalizedMarkOrder, entities: entities)
         let entities = addTimecodeEntities(text, entities: original, mediaDuration: mediaDuration) ?? original
-        let resolve: (MessageTextEntityType, String) -> Any? = { type, text in
-            linkValue(type, text: text, message: message, context: context, openInfo: openInfo, botCommand: botCommand, hashtag: hashtag,
+        let resolve: (MessageTextEntityType, String) -> Any? = { type, entityText in
+            linkValue(type, text: entityText, message: message, context: context, openInfo: openInfo, botCommand: botCommand, hashtag: hashtag,
                       applyProxy: applyProxy, openBank: openBank, openPhoneNumber: openPhoneNumber, openTonAddress: openTonAddress, confirm: true,
+                      displayedText: text, displayedEntities: original, isTranslation: isTranslation,
                       timecode: timecode)
         }
         let shown = linkedEntities(entities.filter { entity in

@@ -305,10 +305,12 @@ public class MGalleryItem {
         if let message = entry.message, !message.text.isEmpty, !(message.anyMedia is TelegramMediaWebpage) {
             var text = message.text
             var entities = message.entities
+            var isTranslation = false
             if case let .complete(toLang: toLang)? = entry.chatEntry?.additionalData.translate,
                let attribute = message.translationAttribute(toLang: toLang) {
                 text = attribute.text
                 entities = attribute.entities
+                isTranslation = true
             }
             if let adAttribute = message.adAttribute {
                 context.engine.messages.markAdAction(opaqueId: adAttribute.opaqueId, media: true, fullscreen: false)
@@ -318,7 +320,7 @@ public class MGalleryItem {
                                                  quote: { TextViewBlockQuoteData(id: Int.random(in: 0 ..< .max), colors: .init(main: theme.colors.accent.cgColor), space: 4, collapsable: $0) },
                                                  underlineLinks: false)
             let source = LoomCaptionSpans(text: text, entities: entities, fontSize: .text, colors: colors, associatedMedia: message.associatedMedia) {
-                AppActions.perform(.galleryCaptionLink, context, (message, $0, $1, close)) ?? nil
+                AppActions.perform(.galleryCaptionLink, context, (message, $0, $1, text, entities, isTranslation, close)) ?? nil
             }
             let interactions = TextViewInteractions(processURL: { link in
                 GalleryHooks.shared.executeLink(link, { if $0 { viewer?.close() } })

@@ -250,7 +250,8 @@ public enum ChatCompactCaption {
                                                                  emoji: LockdownContentPolicy.restricts(message) ? .dropped : .embedded(message.associatedMedia),
                                                                  blocks: ChatCompactTextEntry.blocks(message, entry: entry, interaction: interaction, presentation: presentation,
                                                                                 incoming: incoming, bubbled: bubbled, syntax: false),
-                                                                 mediaDuration: mediaDuration, timecode: timecode)
+                                                                 mediaDuration: mediaDuration,
+                                                                 isTranslation: replacement?.isTranslation ?? false, timecode: timecode)
             ?? ChatTextSpans(text, color: chat.bubble(incoming, bubbled).text, font: .normal(presentation.fontSize)))
     }
 
