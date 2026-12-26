@@ -1,0 +1,220 @@
+name: Build vFIX (Intel x86_64)
+on:
+  workflow_dispatch:
+  push:
+    branches: [build-vfix]
+permissions:
+  contents: read
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  CARGO_PROFILE_RELEASE_STRIP: "false"
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+  HOMEBREW_NO_INSTALL_UPGRADE: "1"
+  GIT_TERMINAL_PROMPT: "0"
+  NATIVE: /Users/runner/loom-native
+  DD: /Users/runner/loom-dd
+jobs:
+  native:
+    runs-on: macos-26-intel
+    timeout-minutes: 350
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$x" ]; then x=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true); fi
+          if [ -z "$x" ]; then x=/Applications/Xcode.app; fi
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - id: key
+        run: |
+          XHASH=$(xcodebuild -version | shasum | cut -c1-8)
+          THASH=$(git ls-tree HEAD submodules/ third-party/ core-xprojects/ scripts/configure_frameworks.sh scripts/framework-inputs.sh scripts/sync-headers.sh scripts/prepare-telegram-api.py scripts/prepare-flat-serialization.py scripts/prepare-lean-sync-core.py scripts/flatc | shasum -a 256 | cut -c1-20)
+          echo "key=native-x64-$XHASH-$THASH" >> "$GITHUB_OUTPUT"
+      - id: hit
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.NATIVE }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.hit.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/Library/Caches/Homebrew
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: tools-x64-${{ runner.os }}-${{ hashFiles('scripts/configure_frameworks.sh') }}
+          restore-keys: |
+            tools-x64-${{ runner.os }}-
+      - if: steps.hit.outputs.cache-hit != 'true'
+        name: Build native libraries
+        run: |
+          for t in 1 2 3 4; do
+            depth_flag="--depth 1"
+            if [ "$t" -ge 3 ]; then depth_flag=""; fi
+            if git submodule update --init --recursive $depth_flag --jobs 6; then break; fi
+            if [ "$t" = 4 ]; then echo "::error::git submodule update failed after 4 tries"; exit 1; fi
+            sleep $((t*10))
+          done
+          test -d submodules/telegram-ios/submodules || { echo "::error::submodules/telegram-ios is missing"; exit 1; }
+          python3 -m pip install --quiet --disable-pip-version-check --user --break-system-packages meson \
+            || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages meson
+          ub="$(python3 -m site --user-base)/bin"
+          export PATH="$HOME/.local/bin:$ub:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$ub" >> "$GITHUB_PATH"
+          pkgs=()
+          for tool in cmake ninja nasm yasm autoconf automake libtoolize pkg-config; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              case "$tool" in libtoolize) pkgs+=(libtool) ;; *) pkgs+=("$tool") ;; esac
+            fi
+          done
+          if [ ${#pkgs[@]} -gt 0 ]; then
+            echo "brew install: ${pkgs[*]}"
+            brew install --quiet "${pkgs[@]}" || echo "::warning::brew install exited non-zero; checking tools below"
+          fi
+          for tool in cmake ninja meson nasm yasm autoconf automake libtoolize pkg-config python3; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "::error::missing tool: $tool"; exit 1; }
+          done
+          meson --version
+          cmake --version | head -1
+          ninja --version
+          export BUILD_TIMING_LOG="$RUNNER_TEMP/timing.tsv" ARCHS=x86_64
+          bash scripts/configure_frameworks.sh > "$RUNNER_TEMP/native.log" 2>&1 || { tail -200 "$RUNNER_TEMP/native.log"; exit 1; }
+          cat "$BUILD_TIMING_LOG" || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-vfix-native
+          path: ${{ runner.temp }}/native.log
+          retention-days: 7
+      - if: steps.hit.outputs.cache-hit != 'true'
+        name: Pack generated files
+        run: |
+          mkdir -p "$NATIVE"
+          python3 -I - "$NATIVE/native.tar" <<'PY'
+          import os, re, subprocess, sys, tarfile
+          skip = re.compile(r"\.(?:o|d|obj|rlib|rmeta|dia|log|swiftdeps)$|/target/(?:[^/]+/)*(?:deps|build|incremental|\.fingerprint)/|\.git(?:/|$)")
+          def untracked(f):
+              raw = subprocess.run(["git","-C",f,"ls-files","-o","-z"],check=True,capture_output=True).stdout
+              return [os.path.normpath(os.path.join(f,p)) for p in raw.decode().split("\0") if p]
+          folders = ["."] + subprocess.run(["git","submodule","foreach","--quiet","--recursive","echo $displaypath"],check=True,capture_output=True,text=True).stdout.split("\n")
+          paths = sorted({p for f in folders if f for p in untracked(f)})
+          paths = [p for p in paths if not skip.search("/"+p) and (not p.startswith(".build/") or "-generation/" in p)]
+          with tarfile.open(sys.argv[1],"w") as tar:
+              for p in paths:
+                  if os.path.lexists(p) and not (os.path.isdir(p) and not os.path.islink(p)): tar.add(p, recursive=False)
+          print(len(paths),"files",os.path.getsize(sys.argv[1])>>20,"MB")
+          PY
+      - if: steps.hit.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.NATIVE }}
+          key: ${{ steps.key.outputs.key }}
+  app:
+    needs: native
+    runs-on: macos-26-intel
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$x" ]; then x=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true); fi
+          if [ -z "$x" ]; then x=/Applications/Xcode.app; fi
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Sources
+        run: |
+          for t in 1 2 3 4; do
+            depth_flag="--depth 1"
+            if [ "$t" -ge 3 ]; then depth_flag=""; fi
+            if git submodule update --init --recursive $depth_flag --jobs 6; then break; fi
+            if [ "$t" = 4 ]; then echo "::error::git submodule update failed after 4 tries"; exit 1; fi
+            sleep $((t*10))
+          done
+          test -d submodules/telegram-ios/submodules || { echo "::error::submodules/telegram-ios is missing"; exit 1; }
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.NATIVE }}
+          key: ${{ needs.native.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Unpack native libraries
+        run: tar -xf "$NATIVE/native.tar" && rm "$NATIVE/native.tar"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.DD }}
+          key: dd-x64-Debug-${{ needs.native.outputs.key }}-${{ github.sha }}
+          restore-keys: |
+            dd-x64-Debug-${{ needs.native.outputs.key }}-
+      - name: Build the app (Debug, x86_64)
+        run: |
+          if [ -f scripts/prepare-share-loom.sh ]; then bash scripts/prepare-share-loom.sh; fi
+          code=0
+          xcodebuild -workspace Telegram-Mac.xcworkspace -scheme Telegram -configuration Debug \
+            -destination 'platform=macOS,arch=x86_64' \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES -derivedDataPath "$DD" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build > "$RUNNER_TEMP/app.log" 2>&1 || code=$?
+          if [ "$code" != 0 ]; then
+            grep -E '(error|fatal error): ' "$RUNNER_TEMP/app.log" | sort -u | cut -c1-400 | head -80
+            tail -80 "$RUNNER_TEMP/app.log" | cut -c1-400
+          fi
+          exit "$code"
+      - name: Package and ad-hoc sign
+        run: |
+          app=$(find "$DD/Build/Products/Debug" -maxdepth 2 -name 'Telegram*.app' -type d | head -1)
+          echo "APP: $app"
+          test -n "$app"
+          echo "=== Before codesign ==="
+          codesign -dv "$app" 2>&1 || true
+          find "$app/Contents" -type d \( -name "*.framework" -o -name "*.xpc" -o -name "*.appex" -o -name "*.app" \) | sort -r | while read -r item; do
+            codesign --force --sign - "$item" 2>&1 || true
+          done
+          codesign --force --sign - "$app" 2>&1 || true
+          echo "=== After codesign ==="
+          codesign -dv --verbose=2 "$app" 2>&1 || true
+          echo "=== Architecture ==="
+          lipo -info "$app/Contents/MacOS/"* || file "$app/Contents/MacOS/"* || true
+          echo "=== LSMinimumSystemVersion ==="
+          /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist" || true
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Telegram-vfix-Debug-x86_64.zip"
+          ls -lh "$RUNNER_TEMP/Telegram-vfix-Debug-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Telegram-vfix-Debug-x86_64
+          path: ${{ runner.temp }}/Telegram-vfix-Debug-x86_64.zip
+          retention-days: 14
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-vfix-Debug
+          path: ${{ runner.temp }}/app.log
+          retention-days: 7
