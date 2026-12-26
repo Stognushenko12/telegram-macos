@@ -1089,20 +1089,21 @@ private final class WebpageModalSession: BrowserPage, MiniAppAgentPage {
                     self.notice("blockedDownloads")
                     return
                 }
-                if rule == .ask {
-                    do {
-                        try data.write(to: fileURL, options: .atomic)
-                        Platform.current.workspace.markDownloaded(fileURL)
-                        self.downloadedFile = fileURL
-                        self.notice("downloaded")
-                    } catch {
-                        TempBox.shared.dispose(tempFile)
-                        self.notice("unknownError")
-                    }
+                do {
+                    try data.write(to: fileURL, options: .atomic)
+                    Platform.current.workspace.markDownloaded(fileURL)
+                } catch {
+                    TempBox.shared.dispose(tempFile)
+                    self.notice("unknownError")
                     return
                 }
-                try? data.write(to: fileURL, options: .atomic)
+                if rule == .ask {
+                    self.downloadedFile = fileURL
+                    self.notice("downloaded")
+                    return
+                }
                 FeatureFilePanelsHooks.savePanel(file: tempFile.path, named: fileName, for: window, completion: { [weak window] path in
+                    TempBox.shared.dispose(tempFile)
                     guard let window else { return }
                     AppActions.perform(.featureShowSavedToDownloads, context, (window, downloadKind, {
                         Platform.current.workspace.activateFileViewerSelecting([URL(fileURLWithPath: path)])

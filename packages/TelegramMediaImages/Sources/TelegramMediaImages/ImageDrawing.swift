@@ -57,13 +57,12 @@ public func prepareTextAttachments(_ attachments: [(data: Data, name: String)]) 
                     urls.forEach { try? FileManager.default.removeItem(at: $0) }
                     return subscriber.putCompletion()
                 }
-                let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent), pathExtension = base.pathExtension, stem = base.deletingPathExtension().path
-                var url = base, index = 0
-                while FileManager.default.fileExists(atPath: url.path) {
-                    url = URL(fileURLWithPath: pathExtension.isEmpty ? "\(stem)\(index)" : "\(stem)\(index).\(pathExtension)")
-                    index += 1
-                }
-                if (try? data.write(to: url)) != nil { urls.append(url) }
+                let raw = URL(fileURLWithPath: name).lastPathComponent
+                let safe = raw.isEmpty || raw == "." || raw == ".." || raw == "/" || raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) ? "attachment" : raw
+                let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("tg_attach_\(UUID().uuidString)")
+                guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil else { continue }
+                let url = dir.appendingPathComponent(safe)
+                if (try? data.write(to: url, options: .atomic)) != nil { urls.append(url) }
             }
             subscriber.putNext(urls)
             subscriber.putCompletion()
