@@ -81,9 +81,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$ub" >> "$GITHUB_PATH"
           pkgs=()
-          for tool in cmake ninja nasm yasm autoconf automake pkg-config; do
+          for tool in cmake ninja nasm yasm autoconf automake pkg-config flatc; do
             if ! command -v "$tool" >/dev/null 2>&1; then
-              pkgs+=("$tool")
+              case "$tool" in flatc) pkgs+=(flatbuffers) ;; *) pkgs+=("$tool") ;; esac
             fi
           done
           if ! command -v glibtoolize >/dev/null 2>&1 && ! command -v libtoolize >/dev/null 2>&1; then
@@ -93,9 +93,15 @@ jobs:
             echo "brew install: ${pkgs[*]}"
             brew install --quiet "${pkgs[@]}" || echo "::warning::brew install exited non-zero; checking tools below"
           fi
-          for tool in cmake ninja meson nasm yasm autoconf automake pkg-config python3; do
+          for tool in cmake ninja meson nasm yasm autoconf automake pkg-config flatc python3; do
             command -v "$tool" >/dev/null 2>&1 || { echo "::error::missing tool: $tool"; exit 1; }
           done
+          # scripts/flatc is arm64-only; swap in the host x86_64 flatc on Intel runners
+          if [ "$(uname -m)" = "x86_64" ]; then
+            cp -f "$(command -v flatc)" scripts/flatc
+            chmod +x scripts/flatc
+            scripts/flatc --version
+          fi
           command -v glibtoolize >/dev/null 2>&1 || command -v libtoolize >/dev/null 2>&1 || { echo "::error::missing tool: glibtoolize/libtoolize"; exit 1; }
           meson --version
           cmake --version | head -1
