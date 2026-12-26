@@ -81,18 +81,22 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$ub" >> "$GITHUB_PATH"
           pkgs=()
-          for tool in cmake ninja nasm yasm autoconf automake libtoolize pkg-config; do
+          for tool in cmake ninja nasm yasm autoconf automake pkg-config; do
             if ! command -v "$tool" >/dev/null 2>&1; then
-              case "$tool" in libtoolize) pkgs+=(libtool) ;; *) pkgs+=("$tool") ;; esac
+              pkgs+=("$tool")
             fi
           done
+          if ! command -v glibtoolize >/dev/null 2>&1 && ! command -v libtoolize >/dev/null 2>&1; then
+            pkgs+=(libtool)
+          fi
           if [ ${#pkgs[@]} -gt 0 ]; then
             echo "brew install: ${pkgs[*]}"
             brew install --quiet "${pkgs[@]}" || echo "::warning::brew install exited non-zero; checking tools below"
           fi
-          for tool in cmake ninja meson nasm yasm autoconf automake libtoolize pkg-config python3; do
+          for tool in cmake ninja meson nasm yasm autoconf automake pkg-config python3; do
             command -v "$tool" >/dev/null 2>&1 || { echo "::error::missing tool: $tool"; exit 1; }
           done
+          command -v glibtoolize >/dev/null 2>&1 || command -v libtoolize >/dev/null 2>&1 || { echo "::error::missing tool: glibtoolize/libtoolize"; exit 1; }
           meson --version
           cmake --version | head -1
           ninja --version
